@@ -30,6 +30,7 @@ cmake --build build --target TriSystem_All TriSystemMidiFX_All -j 10
 ## GUI
 - **DROP POSITION**: 三角形の上をクリック/ドラッグして落下位置を指定（外側は三角形の縁に補正）。DROP ボタンかオートメーション `Drop` で落とす。
 - **TERRAIN**: 15 か国を複数選択するとブレンドされ、TD と同じ速さ（0.03/frame）で移り変わる。全 OFF でシステム停止。
+  各国のドロップダウンで参加者グループ（NM 非音楽家 / WM 西洋音楽の音楽家 / LM 現地音楽の音楽家 / DA ダンサー / ST 学生 / OL オンライン）を選べる。計 39 パターン、オートメーション可（`<国> Group`）。
 - **ORBIT**: Tempo Sync（1 周の長さを 1/32〜16 bars の音符で選ぶ。T=3連、D=付点。再生位置に位相を合わせる）/ Free（秒）。
 - **MIDI OUT**: 角ボタン 1–3 を選んで鍵盤をクリックするとノートを割り当て。Velocity / Length / Channel。
 - 3D ビュー: ドラッグで回転、ホイールでズーム、ダブルクリックで TD のカメラ位置に戻る。
@@ -46,3 +47,12 @@ packaging/make_pkg.sh
 実行すると VST3 は `/Library/Audio/Plug-Ins/VST3`、AU は `/Library/Audio/Plug-Ins/Components` に入る。
 インストール画面の「カスタマイズ」で VST3 / AU / MIDI FX (Logic) を選べる。
 Developer ID 署名・公証をしていないので、受け取った側は初回に「システム設定 → プライバシーとセキュリティ → このまま開く」で許可が必要。
+
+## 地形データの出典
+
+地形は次の論文 Fig. 3b（p. 850）のリズム事前分布 39 グループを切り出したもの（CC BY 4.0）。
+
+> Jacoby, N. et al. Commonality and variation in mental representations of music revealed by a cross-cultural comparison of rhythm priors in 15 countries. *Nature Human Behaviour* 8, 846–877 (2024). https://doi.org/10.1038/s41562-023-01800-9
+
+切り出しは `packaging/extract_terrains.py`（図のラスタを `pdfimages -f 5 -l 5 -j paper.pdf fig` で取り出し、三角形を検出してプラグインの物理三角形に合わせて 600×600 に再サンプル）。
+`Source/TerrainCatalog.h` もこのスクリプトが生成する。赤い十字やラベルはベクター描画なので画像には含まれない。

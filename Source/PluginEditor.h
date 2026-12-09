@@ -122,8 +122,11 @@ private:
     juce::TextButton dropButton { "DROP" };
     juce::Label dropLabel;
 
-    std::array<juce::ToggleButton, TerrainBank::numTerrains> countryButtons;
+    std::array<juce::ToggleButton, TerrainBank::numCountries> countryButtons;
+    std::array<juce::ComboBox, TerrainBank::numCountries> variantBoxes;   // group (WM, LM, DA, ...)
     std::vector<std::unique_ptr<ButtonAtt>> countryAtts;
+    std::vector<std::unique_ptr<ComboAtt>> variantAtts;
+    juce::Label creditLabel;
 
     juce::ComboBox modeBox;
     juce::Slider divKnob, secondsKnob;

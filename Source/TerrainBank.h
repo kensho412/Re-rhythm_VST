@@ -7,6 +7,7 @@
 // "average the selected images, then blur", so runtime blending is just a weighted sum.
 
 #include <juce_core/juce_core.h>
+#include "TerrainCatalog.h"
 #include <array>
 #include <atomic>
 #include <thread>
@@ -15,7 +16,8 @@
 class TerrainBank
 {
 public:
-    static constexpr int numTerrains = 15;
+    static constexpr int numCountries = TerrainCatalog::numCountries;   // 15
+    static constexpr int numMaps = TerrainCatalog::numMaps;             // 39 group priors
     static constexpr int hiRes = 600;   // display map (TD res1 600x600 in base1)
     static constexpr int loRes = 64;    // physics map (TD terr_phys 64x64)
 
@@ -24,18 +26,29 @@ public:
 
     bool isReady() const noexcept { return ready.load (std::memory_order_acquire); }
 
-    // Row 0 = bottom (TD/OpenGL convention). Valid only when isReady().
-    const float* hi (int i) const noexcept { return hiMaps[(size_t) i].data(); }
-    const float* lo (int i) const noexcept { return loMaps[(size_t) i].data(); }
+    // Map index = TerrainCatalog::countries[c].firstMap + variant. Row 0 = bottom (TD/OpenGL
+    // convention). Valid only when isReady().
+    const float* hi (int map) const noexcept { return hiMaps[(size_t) map].data(); }
+    const float* lo (int map) const noexcept { return loMaps[(size_t) map].data(); }
 
-    static const char* name (int i);
-    static const char* code (int i);       // OSC codes used in the TD/Max patch (jp, us, ...)
-    static int defaultIndex() { return 6; } // Japan (data/settings.xml)
+    static const char* name (int country) { return TerrainCatalog::countries[country].name; }
+    static const char* code (int country) { return TerrainCatalog::countries[country].code; }
+    static int numVariants (int country) { return TerrainCatalog::countries[country].numVariants; }
+    static const char* variantLabel (int country, int v)
+    {
+        return TerrainCatalog::variants[TerrainCatalog::countries[country].firstMap + v].label;
+    }
+    static int mapIndex (int country, int v)
+    {
+        const auto& c = TerrainCatalog::countries[country];
+        return c.firstMap + (v < 0 ? 0 : (v >= c.numVariants ? c.numVariants - 1 : v));
+    }
+    static int defaultCountry() { return 6; } // Japan (data/settings.xml)
 
 private:
     void loadAll();
 
-    std::array<std::vector<float>, numTerrains> hiMaps, loMaps;
+    std::array<std::vector<float>, numMaps> hiMaps, loMaps;
     std::atomic<bool> ready { false };
     std::thread loader;
 };

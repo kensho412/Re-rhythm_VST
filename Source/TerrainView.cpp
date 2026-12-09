@@ -307,25 +307,22 @@ void TerrainView::updateTerrain (float dt)
     auto& bank = *proc.bank;
     if (! bank.isReady()) return;
 
-    uint32_t mask = 0;
-    for (int i = 0; i < TerrainBank::numTerrains; ++i)
-        if (proc.apvts.getRawParameterValue (ParamID::country (i))->load() > 0.5f)
-            mask |= 1u << i;
-
-    if (mask != lastMask)
+    TriSystemProcessor::TerrainSelection maps;
+    const uint64_t key = proc.readTerrainSelection (maps);
+    if (key != lastKey)
     {
         std::fill (targetHi.begin(), targetHi.end(), 0.0f);
         int count = 0;
-        for (int i = 0; i < TerrainBank::numTerrains; ++i)
+        for (const int m : maps)
         {
-            if ((mask & (1u << i)) == 0) continue;
-            const float* m = bank.hi (i);
-            for (size_t k = 0; k < targetHi.size(); ++k) targetHi[k] += m[k];
+            if (m < 0) continue;
+            const float* src = bank.hi (m);
+            for (size_t k = 0; k < targetHi.size(); ++k) targetHi[k] += src[k];
             ++count;
         }
         if (count > 0)
             for (auto& v : targetHi) v /= (float) count;
-        lastMask = mask;
+        lastKey = key;
         terrainDirty = true;
     }
 

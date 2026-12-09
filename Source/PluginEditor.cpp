@@ -159,13 +159,27 @@ TriSystemEditor::TriSystemEditor (TriSystemProcessor& p)
     addAndMakeVisible (dropLabel);
     styleLabel (dropLabel, {});
 
-    for (int i = 0; i < TerrainBank::numTerrains; ++i)
+    for (int i = 0; i < TerrainBank::numCountries; ++i)
     {
         auto& b = countryButtons[(size_t) i];
         b.setButtonText (TerrainBank::name (i));
         addAndMakeVisible (b);
         countryAtts.push_back (std::make_unique<ButtonAtt> (proc.apvts, ParamID::country (i), b));
+
+        auto& cb = variantBoxes[(size_t) i];
+        for (int v = 0; v < TerrainBank::numVariants (i); ++v)
+            cb.addItem (TerrainBank::variantLabel (i, v), v + 1);
+        cb.setEnabled (TerrainBank::numVariants (i) > 1);
+        cb.setTooltip ("NM non-musicians / WM musicians (Western) / LM musicians (local) / "
+                       "DA dancers / ST students / OL online");
+        addAndMakeVisible (cb);
+        variantAtts.push_back (std::make_unique<ComboAtt> (proc.apvts, ParamID::variant (i), cb));
     }
+    creditLabel.setText ("Terrain: rhythm priors, Fig. 3b of Jacoby et al., Nat. Hum. Behav. 8, 846-877 (2024), CC BY 4.0",
+                         juce::dontSendNotification);
+    creditLabel.setFont (juce::FontOptions (10.0f));
+    creditLabel.setColour (juce::Label::textColourId, TriColours::text.withAlpha (0.55f));
+    addAndMakeVisible (creditLabel);
 
     modeBox.addItemList ({ "Tempo Sync", "Free (sec)" }, 1);
     addAndMakeVisible (modeBox);
@@ -318,6 +332,7 @@ void TriSystemEditor::resized()
     const int kbH = 78;
     const int panelH = 300;
 
+    creditLabel.setBounds (r.removeFromBottom (14));
     auto kb = r.removeFromBottom (kbH);
     r.removeFromBottom (8);
     auto panel = r.removeFromBottom (panelH);
@@ -341,13 +356,17 @@ void TriSystemEditor::resized()
     panel.removeFromLeft (20);
 
     // --- terrain + orbit column
-    auto tc = panel.removeFromLeft (juce::jmin (420, panel.getWidth() / 2));
+    auto tc = panel.removeFromLeft (juce::jmin (620, panel.getWidth() * 3 / 5));
     {
-        auto grid = tc.removeFromTop (5 * 24);
+        auto grid = tc.removeFromTop (5 * 26);
         const int cw = grid.getWidth() / 3;
-        for (int i = 0; i < TerrainBank::numTerrains; ++i)
-            countryButtons[(size_t) i].setBounds (grid.getX() + (i % 3) * cw, grid.getY() + (i / 3) * 24, cw, 24);
-        tc.removeFromTop (30);
+        for (int i = 0; i < TerrainBank::numCountries; ++i)
+        {
+            juce::Rectangle<int> cell (grid.getX() + (i % 3) * cw, grid.getY() + (i / 3) * 26, cw - 6, 26);
+            countryButtons[(size_t) i].setBounds (cell.removeFromLeft (92));
+            variantBoxes[(size_t) i].setBounds (cell.reduced (0, 2));
+        }
+        tc.removeFromTop (24);
         auto left = tc.removeFromLeft (170);
         modeBox.setBounds (left.removeFromTop (26).removeFromLeft (160));
         auto knobs = tc.withHeight (juce::jmin (tc.getHeight(), 118));

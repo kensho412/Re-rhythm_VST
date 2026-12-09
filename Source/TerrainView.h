@@ -44,7 +44,7 @@ private:
 
     // terrain blend state (GL thread only)
     std::vector<float> curHi, targetHi;
-    uint32_t lastMask = 0xffffffffu;
+    uint64_t lastKey = ~(uint64_t) 0;
     bool terrainInit = false, terrainDirty = true;
 
     std::vector<float> tubeVerts;

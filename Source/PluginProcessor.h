@@ -9,6 +9,7 @@
 namespace ParamID
 {
 inline juce::String country (int i) { return "country" + juce::String (i); }
+inline juce::String variant (int i) { return "variant" + juce::String (i); }   // group (WM, LM, ...) per country
 inline juce::String note (int i)    { return "note" + juce::String (i); }
 inline juce::String noteOn (int i)  { return "on" + juce::String (i); }
 static const juce::String dropX    = "dropX";
@@ -90,6 +91,11 @@ public:
     void requestDrop() noexcept { dropRequest.store (true); }
     void copyPhysicsMap (std::array<float, tri::MAP * tri::MAP>& dst) const;
 
+    // Bank map index per country (-1 when the country is off) and a key that changes
+    // whenever the on/off state or the chosen group of any country changes.
+    using TerrainSelection = std::array<int, TerrainBank::numCountries>;
+    uint64_t readTerrainSelection (TerrainSelection& maps) const noexcept;
+
     juce::AudioProcessorValueTreeState apvts;
     VisualState vis;
     juce::SharedResourcePointer<TerrainBank> bank;
@@ -106,11 +112,11 @@ private:
     std::array<float, tri::MAP * tri::MAP> curMap {}, targetMap {};
     std::array<float, tri::MAP * tri::MAP> guiMap {};
     mutable juce::SpinLock guiMapLock;
-    uint32_t lastMask = 0xffffffffu;
+    uint64_t lastKey = ~(uint64_t) 0;
     bool terrainInitialised = false;
     bool droppedOnce = false;
 
-    std::array<std::atomic<float>*, TerrainBank::numTerrains> countryParams {};
+    std::array<std::atomic<float>*, TerrainBank::numCountries> countryParams {}, variantParams {};
     std::array<std::atomic<float>*, 3> noteParams {}, noteOnParams {};
     std::atomic<float>* dropXParam = nullptr;
     std::atomic<float>* dropZParam = nullptr;

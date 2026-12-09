@@ -5,14 +5,6 @@
 
 namespace
 {
-const char* const kNames[TerrainBank::numTerrains] = {
-    "Bolivia", "Botswana", "Brazil", "Bulgaria", "China", "India", "Japan", "Korea",
-    "Mali", "Namibia", "Sweden", "Turkey", "UK", "US", "Uruguay"
-};
-const char* const kCodes[TerrainBank::numTerrains] = {
-    "bl", "bt", "br", "bg", "ch", "id", "jp", "kr", "ml", "nm", "sw", "tk", "uk", "us", "ur"
-};
-
 // One box-blur pass along rows (horizontal) with clamped edges.
 void boxPassH (std::vector<float>& dst, const std::vector<float>& src, int w, int h, int r)
 {
@@ -54,9 +46,6 @@ void gaussianApprox (std::vector<float>& img, int n, int r)
 }
 } // namespace
 
-const char* TerrainBank::name (int i) { return kNames[i]; }
-const char* TerrainBank::code (int i) { return kCodes[i]; }
-
 TerrainBank::TerrainBank()
 {
     loader = std::thread ([this] { loadAll(); });
@@ -70,16 +59,15 @@ TerrainBank::~TerrainBank()
 
 void TerrainBank::loadAll()
 {
-    for (int t = 0; t < numTerrains; ++t)
+    for (int t = 0; t < numMaps; ++t)
     {
         auto& hiMap = hiMaps[(size_t) t];
         auto& loMap = loMaps[(size_t) t];
         hiMap.assign ((size_t) hiRes * hiRes, 0.0f);
         loMap.assign ((size_t) loRes * loRes, 0.0f);
 
-        const juce::String resName = juce::String (kNames[t]) + "_jpg";
         int size = 0;
-        const char* data = BinaryData::getNamedResource (resName.toRawUTF8(), size);
+        const char* data = BinaryData::getNamedResource (TerrainCatalog::variants[t].resource, size);
         if (data == nullptr) continue;
 
         auto img = juce::ImageFileFormat::loadFrom (data, (size_t) size);

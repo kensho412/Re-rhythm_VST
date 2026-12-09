@@ -14,10 +14,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout TriSystemProcessor::createLa
     using namespace juce;
     AudioProcessorValueTreeState::ParameterLayout layout;
 
-    for (int i = 0; i < TerrainBank::numTerrains; ++i)
+    for (int i = 0; i < TerrainBank::numCountries; ++i)
+    {
         layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamID::country (i), 1 },
                                                           String ("Terrain ") + TerrainBank::name (i),
-                                                          i == TerrainBank::defaultIndex()));
+                                                          i == TerrainBank::defaultCountry()));
+        StringArray groups;
+        for (int v = 0; v < TerrainBank::numVariants (i); ++v)
+            groups.add (TerrainBank::variantLabel (i, v));
+        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamID::variant (i), 1 },
+                                                            String (TerrainBank::name (i)) + " Group", groups,
+                                                            TerrainCatalog::countries[i].defaultVariant));
+    }
 
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamID::dropX, 1 }, "Drop X",
                                                        NormalisableRange<float> (-100.0f, 100.0f), 0.0f));
@@ -60,8 +68,11 @@ TriSystemProcessor::TriSystemProcessor()
     : AudioProcessor (makeBuses()),
       apvts (*this, nullptr, "TriSystem", createLayout())
 {
-    for (int i = 0; i < TerrainBank::numTerrains; ++i)
+    for (int i = 0; i < TerrainBank::numCountries; ++i)
+    {
         countryParams[(size_t) i] = apvts.getRawParameterValue (ParamID::country (i));
+        variantParams[(size_t) i] = apvts.getRawParameterValue (ParamID::variant (i));
+    }
     for (int i = 0; i < 3; ++i)
     {
         noteParams[(size_t) i]   = apvts.getRawParameterValue (ParamID::note (i));
@@ -99,30 +110,42 @@ void TriSystemProcessor::copyPhysicsMap (std::array<float, tri::MAP * tri::MAP>&
     dst = guiMap;
 }
 
+uint64_t TriSystemProcessor::readTerrainSelection (TerrainSelection& maps) const noexcept
+{
+    static_assert (TerrainCatalog::maxVariants < 8 && TerrainBank::numCountries * 3 <= 64, "key packing");
+    uint64_t key = 0;
+    for (int c = 0; c < TerrainBank::numCountries; ++c)
+    {
+        maps[(size_t) c] = -1;
+        if (countryParams[(size_t) c]->load() < 0.5f) continue;
+        const int v = juce::jlimit (0, TerrainBank::numVariants (c) - 1, juce::roundToInt (variantParams[(size_t) c]->load()));
+        maps[(size_t) c] = TerrainBank::mapIndex (c, v);
+        key |= (uint64_t) (v + 1) << (3 * c);
+    }
+    return key;
+}
+
 void TriSystemProcessor::stepTerrain (float dt)
 {
     if (! bank->isReady())
         return;
 
-    uint32_t mask = 0;
-    for (int i = 0; i < TerrainBank::numTerrains; ++i)
-        if (countryParams[(size_t) i]->load() > 0.5f)
-            mask |= 1u << i;
-
-    if (mask != lastMask)
+    TerrainSelection maps;
+    const uint64_t key = readTerrainSelection (maps);
+    if (key != lastKey)
     {
         targetMap.fill (0.0f);
         int count = 0;
-        for (int i = 0; i < TerrainBank::numTerrains; ++i)
+        for (const int m : maps)
         {
-            if ((mask & (1u << i)) == 0) continue;
-            const float* m = bank->lo (i);
-            for (size_t k = 0; k < targetMap.size(); ++k) targetMap[k] += m[k];
+            if (m < 0) continue;
+            const float* src = bank->lo (m);
+            for (size_t k = 0; k < targetMap.size(); ++k) targetMap[k] += src[k];
             ++count;
         }
         if (count > 0)
             for (auto& v : targetMap) v /= (float) count;
-        lastMask = mask;
+        lastKey = key;
     }
 
     if (! terrainInitialised)
