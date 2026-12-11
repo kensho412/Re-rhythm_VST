@@ -8,8 +8,15 @@
 
 namespace ParamID
 {
-inline juce::String country (int i) { return "country" + juce::String (i); }
-inline juce::String variant (int i) { return "variant" + juce::String (i); }   // group (WM, LM, ...) per country
+// One on/off parameter per group prior (map index 0..38), e.g. "grp_Japan_WM", "grp_US_NYCNM".
+// Derived from the embedded resource name, so it stays stable if the catalog order changes.
+inline juce::String group (int map)
+{
+    return "grp_" + juce::String (TerrainCatalog::variants[map].resource).upToLastOccurrenceOf ("_jpg", false, false);
+}
+// v0.1-v0.3 (one group per country): read only to migrate old saved states.
+inline juce::String legacyCountry (int i) { return "country" + juce::String (i); }
+inline juce::String legacyVariant (int i) { return "variant" + juce::String (i); }
 inline juce::String note (int i)    { return "note" + juce::String (i); }
 inline juce::String noteOn (int i)  { return "on" + juce::String (i); }
 static const juce::String dropX    = "dropX";
@@ -91,10 +98,13 @@ public:
     void requestDrop() noexcept { dropRequest.store (true); }
     void copyPhysicsMap (std::array<float, tri::MAP * tri::MAP>& dst) const;
 
-    // Bank map index per country (-1 when the country is off) and a key that changes
-    // whenever the on/off state or the chosen group of any country changes.
-    using TerrainSelection = std::array<int, TerrainBank::numCountries>;
-    uint64_t readTerrainSelection (TerrainSelection& maps) const noexcept;
+    // Bit m set <=> group prior m is on. Any number of groups, also several of one country,
+    // are mixed with equal weight.
+    TerrainBank::Selection readTerrainSelection() const noexcept;
+
+    // Converts a v0.1-v0.3 state (countryN on/off + variantN group) to per-group parameters.
+    // Returns true if the tree was changed. Public for the tests.
+    static bool migrateLegacyState (juce::XmlElement& state);
 
     juce::AudioProcessorValueTreeState apvts;
     VisualState vis;
@@ -112,11 +122,11 @@ private:
     std::array<float, tri::MAP * tri::MAP> curMap {}, targetMap {};
     std::array<float, tri::MAP * tri::MAP> guiMap {};
     mutable juce::SpinLock guiMapLock;
-    uint64_t lastKey = ~(uint64_t) 0;
+    TerrainBank::Selection lastKey = ~(TerrainBank::Selection) 0;
     bool terrainInitialised = false;
     bool droppedOnce = false;
 
-    std::array<std::atomic<float>*, TerrainBank::numCountries> countryParams {}, variantParams {};
+    std::array<std::atomic<float>*, TerrainBank::numMaps> groupParams {};
     std::array<std::atomic<float>*, 3> noteParams {}, noteOnParams {};
     std::atomic<float>* dropXParam = nullptr;
     std::atomic<float>* dropZParam = nullptr;

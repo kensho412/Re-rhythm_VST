@@ -6,7 +6,7 @@ if(TRI_UNIVERSAL)
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 
-project(TriSystemVST VERSION 0.2.0 LANGUAGES C CXX)
+project(TriSystemVST VERSION 0.4.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 
 add_subdirectory(JUCE)
@@ -26,7 +26,8 @@ function(tri_configure target)
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0
-        JUCE_DISPLAY_SPLASH_SCREEN=0)
+        JUCE_DISPLAY_SPLASH_SCREEN=0
+        JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1)   # repaint only the dirty rects (Metal layer)
     target_link_libraries(${target}
         PRIVATE
             TriTerrainData
@@ -53,7 +54,7 @@ juce_add_plugin(TriSystem
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     VST3_CATEGORIES Instrument Generator
-    COPY_PLUGIN_AFTER_BUILD TRUE)
+    COPY_PLUGIN_AFTER_BUILD FALSE)
 tri_configure(TriSystem)
 
 # AU MIDI FX ("aumi") for Logic Pro's MIDI FX slot.
@@ -70,12 +71,16 @@ juce_add_plugin(TriSystemMidiFX
     NEEDS_MIDI_OUTPUT TRUE
     IS_MIDI_EFFECT TRUE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
-    COPY_PLUGIN_AFTER_BUILD TRUE)
+    COPY_PLUGIN_AFTER_BUILD FALSE)
 tri_configure(TriSystemMidiFX)
 
 # Headless test of the ported physics/orbit engine.
 add_executable(TriEngineTest Tests/EngineTest.cpp)
 target_include_directories(TriEngineTest PRIVATE Source)
+
+# Headless check of the ball-position -> rhythm mapping (Jacoby et al. 2024 rhythm triangle).
+add_executable(TriMappingTest Tests/MappingTest.cpp)
+target_include_directories(TriMappingTest PRIVATE Source)
 
 # Headless MIDI timing test: runs the real processor against a fake DAW play head.
 juce_add_console_app(TriMidiTest PRODUCT_NAME "TriMidiTest")
@@ -84,4 +89,23 @@ target_compile_definitions(TriMidiTest PRIVATE
     JucePlugin_Name="TriSystem" JucePlugin_IsMidiEffect=0
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 target_link_libraries(TriMidiTest PRIVATE TriTerrainData juce::juce_audio_utils juce::juce_opengl
+    juce::juce_recommended_config_flags)
+
+# Headless terrain-selection test: per-group switches, equal-weight mixing, v0.3 state migration.
+juce_add_console_app(TriMixTest PRODUCT_NAME "TriMixTest")
+target_sources(TriMixTest PRIVATE Tests/MixTest.cpp ${TRI_SOURCES})
+target_compile_definitions(TriMixTest PRIVATE
+    JucePlugin_Name="TriSystem" JucePlugin_IsMidiEffect=0
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(TriMixTest PRIVATE TriTerrainData juce::juce_audio_utils juce::juce_opengl
+    juce::juce_recommended_config_flags)
+
+# Off-screen PNG of the editor (map picker check without a DAW).
+juce_add_console_app(TriEditorSnapshot PRODUCT_NAME "TriEditorSnapshot")
+target_sources(TriEditorSnapshot PRIVATE Tests/EditorSnapshot.cpp ${TRI_SOURCES})
+target_compile_definitions(TriEditorSnapshot PRIVATE
+    JucePlugin_Name="TriSystem" JucePlugin_IsMidiEffect=0
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    JUCE_MODAL_LOOPS_PERMITTED=1)
+target_link_libraries(TriEditorSnapshot PRIVATE TriTerrainData juce::juce_audio_utils juce::juce_opengl
     juce::juce_recommended_config_flags)

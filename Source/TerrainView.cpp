@@ -201,12 +201,14 @@ TerrainView::TerrainView (TriSystemProcessor& p) : proc (p)
     context.setOpenGLVersionRequired (juce::OpenGLContext::openGL3_2);
     context.setRenderer (this);
     context.setComponentPaintingEnabled (false);
-    context.setContinuousRepainting (true);
+    context.setContinuousRepainting (false);   // display rate (120 Hz on ProMotion) is twice what TD draws
     context.attachTo (*this);
+    startTimerHz (60);
 }
 
 TerrainView::~TerrainView()
 {
+    stopTimer();
     context.detach();
 }
 
@@ -307,21 +309,10 @@ void TerrainView::updateTerrain (float dt)
     auto& bank = *proc.bank;
     if (! bank.isReady()) return;
 
-    TriSystemProcessor::TerrainSelection maps;
-    const uint64_t key = proc.readTerrainSelection (maps);
+    const auto key = proc.readTerrainSelection();
     if (key != lastKey)
     {
-        std::fill (targetHi.begin(), targetHi.end(), 0.0f);
-        int count = 0;
-        for (const int m : maps)
-        {
-            if (m < 0) continue;
-            const float* src = bank.hi (m);
-            for (size_t k = 0; k < targetHi.size(); ++k) targetHi[k] += src[k];
-            ++count;
-        }
-        if (count > 0)
-            for (auto& v : targetHi) v /= (float) count;
+        bank.blendHi (key, targetHi.data());   // equal-weight average of the selected groups
         lastKey = key;
         terrainDirty = true;
     }

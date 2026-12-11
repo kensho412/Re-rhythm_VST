@@ -6,7 +6,7 @@
 #include "PluginProcessor.h"
 #include <vector>
 
-class TerrainView : public juce::Component, private juce::OpenGLRenderer
+class TerrainView : public juce::Component, private juce::OpenGLRenderer, private juce::Timer
 {
 public:
     explicit TerrainView (TriSystemProcessor&);
@@ -53,6 +53,7 @@ private:
     uint32_t lastEventCount = 0;
     float flash = 0.0f;
     double lastTime = 0.0;
+    void timerCallback() override { context.triggerRepaint(); }   // 60 fps, like TD
 
     // camera (TD cam1: pos (0,580,620), lookat (0,0,-20))
     std::atomic<float> azimuth { 0.0f }, elevation { 0.7365f }, distance { 864.0f };

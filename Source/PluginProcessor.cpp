@@ -14,17 +14,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout TriSystemProcessor::createLa
     using namespace juce;
     AudioProcessorValueTreeState::ParameterLayout layout;
 
-    for (int i = 0; i < TerrainBank::numCountries; ++i)
+    // One switch per group prior. Several groups, also of the same country, can be on at once.
+    for (int m = 0; m < TerrainBank::numMaps; ++m)
     {
-        layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamID::country (i), 1 },
-                                                          String ("Terrain ") + TerrainBank::name (i),
-                                                          i == TerrainBank::defaultCountry()));
-        StringArray groups;
-        for (int v = 0; v < TerrainBank::numVariants (i); ++v)
-            groups.add (TerrainBank::variantLabel (i, v));
-        layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamID::variant (i), 1 },
-                                                            String (TerrainBank::name (i)) + " Group", groups,
-                                                            TerrainCatalog::countries[i].defaultVariant));
+        const int c = TerrainBank::countryOf (m);
+        layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamID::group (m), 1 },
+                                                          String ("Terrain ") + TerrainBank::name (c) + " " + TerrainBank::groupLabel (m),
+                                                          m == TerrainBank::defaultMap()));
     }
 
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamID::dropX, 1 }, "Drop X",
@@ -68,11 +64,8 @@ TriSystemProcessor::TriSystemProcessor()
     : AudioProcessor (makeBuses()),
       apvts (*this, nullptr, "TriSystem", createLayout())
 {
-    for (int i = 0; i < TerrainBank::numCountries; ++i)
-    {
-        countryParams[(size_t) i] = apvts.getRawParameterValue (ParamID::country (i));
-        variantParams[(size_t) i] = apvts.getRawParameterValue (ParamID::variant (i));
-    }
+    for (int m = 0; m < TerrainBank::numMaps; ++m)
+        groupParams[(size_t) m] = apvts.getRawParameterValue (ParamID::group (m));
     for (int i = 0; i < 3; ++i)
     {
         noteParams[(size_t) i]   = apvts.getRawParameterValue (ParamID::note (i));
@@ -110,19 +103,13 @@ void TriSystemProcessor::copyPhysicsMap (std::array<float, tri::MAP * tri::MAP>&
     dst = guiMap;
 }
 
-uint64_t TriSystemProcessor::readTerrainSelection (TerrainSelection& maps) const noexcept
+TerrainBank::Selection TriSystemProcessor::readTerrainSelection() const noexcept
 {
-    static_assert (TerrainCatalog::maxVariants < 8 && TerrainBank::numCountries * 3 <= 64, "key packing");
-    uint64_t key = 0;
-    for (int c = 0; c < TerrainBank::numCountries; ++c)
-    {
-        maps[(size_t) c] = -1;
-        if (countryParams[(size_t) c]->load() < 0.5f) continue;
-        const int v = juce::jlimit (0, TerrainBank::numVariants (c) - 1, juce::roundToInt (variantParams[(size_t) c]->load()));
-        maps[(size_t) c] = TerrainBank::mapIndex (c, v);
-        key |= (uint64_t) (v + 1) << (3 * c);
-    }
-    return key;
+    TerrainBank::Selection sel = 0;
+    for (int m = 0; m < TerrainBank::numMaps; ++m)
+        if (groupParams[(size_t) m]->load() > 0.5f)
+            sel |= (TerrainBank::Selection) 1 << m;
+    return sel;
 }
 
 void TriSystemProcessor::stepTerrain (float dt)
@@ -130,21 +117,10 @@ void TriSystemProcessor::stepTerrain (float dt)
     if (! bank->isReady())
         return;
 
-    TerrainSelection maps;
-    const uint64_t key = readTerrainSelection (maps);
+    const auto key = readTerrainSelection();
     if (key != lastKey)
     {
-        targetMap.fill (0.0f);
-        int count = 0;
-        for (const int m : maps)
-        {
-            if (m < 0) continue;
-            const float* src = bank->lo (m);
-            for (size_t k = 0; k < targetMap.size(); ++k) targetMap[k] += src[k];
-            ++count;
-        }
-        if (count > 0)
-            for (auto& v : targetMap) v /= (float) count;
+        bank->blendLo (key, targetMap.data());   // equal-weight average of the selected groups
         lastKey = key;
     }
 
@@ -239,8 +215,7 @@ void TriSystemProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         engine.drop (dropPos);
     lastDropParam = dp;
 
-    bool anyTerrain = false;
-    for (auto* p : countryParams) anyTerrain |= p->load() > 0.5f;
+    const bool anyTerrain = readTerrainSelection() != 0;
     const bool active = bank->isReady() && anyTerrain;   // TD: no terrain -> system stops
 
     if (active && ! droppedOnce) { engine.drop (dropPos); droppedOnce = true; }
@@ -317,11 +292,67 @@ void TriSystemProcessor::getStateInformation (juce::MemoryBlock& destData)
         copyXmlToBinary (*xml, destData);
 }
 
+bool TriSystemProcessor::migrateLegacyState (juce::XmlElement& state)
+{
+    // v0.1-v0.3 stored <PARAM id="countryN" value="0|1"/> and <PARAM id="variantN" value="index"/>
+    // (no variant PARAM for single-group countries). Map each "on" country to its chosen group.
+    std::array<float, TerrainBank::numCountries> on {}, var {};
+    bool legacy = false;
+    std::vector<juce::XmlElement*> drop;
+    for (auto* e : state.getChildWithTagNameIterator ("PARAM"))
+    {
+        const auto id = e->getStringAttribute ("id");
+        for (int c = 0; c < TerrainBank::numCountries; ++c)
+        {
+            if (id == ParamID::legacyCountry (c)) { on[(size_t) c] = (float) e->getDoubleAttribute ("value"); legacy = true; drop.push_back (e); }
+            else if (id == ParamID::legacyVariant (c)) { var[(size_t) c] = (float) e->getDoubleAttribute ("value"); drop.push_back (e); }
+        }
+    }
+    if (! legacy)
+        return false;
+
+    std::array<bool, TerrainBank::numMaps> sel {};
+    for (int c = 0; c < TerrainBank::numCountries; ++c)
+        if (on[(size_t) c] > 0.5f && std::isfinite (var[(size_t) c]))
+            sel[(size_t) TerrainBank::mapIndex (c, juce::roundToInt (var[(size_t) c]))] = true;
+
+    for (auto* e : drop)
+        state.removeChildElement (e, true);
+    for (int m = 0; m < TerrainBank::numMaps; ++m)
+    {
+        const auto id = ParamID::group (m);
+        auto* e = state.getChildByAttribute ("id", id);
+        if (e == nullptr)
+        {
+            e = state.createNewChildElement ("PARAM");
+            e->setAttribute ("id", id);
+        }
+        e->setAttribute ("value", sel[(size_t) m] ? 1.0 : 0.0);
+    }
+    return true;
+}
+
 void TriSystemProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
-        if (xml->hasTagName (apvts.state.getType()))
-            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    {
+        if (! xml->hasTagName (apvts.state.getType()))
+            return;
+        migrateLegacyState (*xml);
+        // If the state has terrain switches, a group missing from it (e.g. one added in a later
+        // catalog) is switched off, so the loaded project sounds the way it was saved.
+        bool hasGroups = false;
+        for (int m = 0; m < TerrainBank::numMaps && ! hasGroups; ++m)
+            hasGroups = xml->getChildByAttribute ("id", ParamID::group (m)) != nullptr;
+        for (int m = 0; m < TerrainBank::numMaps && hasGroups; ++m)
+            if (xml->getChildByAttribute ("id", ParamID::group (m)) == nullptr)
+            {
+                auto* e = xml->createNewChildElement ("PARAM");
+                e->setAttribute ("id", ParamID::group (m));
+                e->setAttribute ("value", 0.0);
+            }
+        apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    }
 }
 
 juce::AudioProcessorEditor* TriSystemProcessor::createEditor()

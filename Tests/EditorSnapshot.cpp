@@ -1,0 +1,63 @@
+// Renders the editor off screen to PNG files (the OpenGL 3D view stays blank):
+//   <out>/editor.png        default state
+//   <out>/editor_clicked.png after simulated clicks on group rows and a country name
+// usage: TriEditorSnapshot <out dir>
+#include "../Source/PluginEditor.h"
+
+namespace
+{
+void save (juce::Component& c, const juce::File& f)
+{
+    const auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f);
+    f.deleteFile();
+    juce::FileOutputStream os (f);
+    juce::PNGImageFormat().writeImageToStream (img, os);
+    std::printf ("%s\n", f.getFullPathName().toRawUTF8());
+}
+
+juce::Component* findMap (juce::Component& root)
+{
+    for (auto* c : root.getChildren())
+        if (dynamic_cast<TerrainMap*> (c) != nullptr) return c;
+    return nullptr;
+}
+} // namespace
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    const juce::File out (argc > 1 ? argv[1] : ".");
+    TriSystemProcessor proc;
+    while (! proc.bank->isReady()) juce::Thread::sleep (10);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    save (*ed, out.getChildFile ("editor.png"));
+
+    for (int m : { 16, 17, 32 })   // + Japan LM, Japan ST, US NYC-NM (Japan WM is on by default)
+        proc.apvts.getParameter (ParamID::group (m))->setValueNotifyingHost (1.0f);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+
+    // Simulated clicks on group rows: Japan LM and Japan ST off again, Bolivia Tsimane-NM on,
+    // then the "Korea" name (all Korea groups on).
+    auto& mapC = *static_cast<TerrainMap*> (findMap (*ed));
+    auto click = [&mapC] (juce::Point<float> p) {
+        const auto now = juce::Time::getCurrentTime();
+        juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), p, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                            &mapC, &mapC, now, p, now, 1, false);
+        mapC.mouseMove (e);
+        mapC.mouseDown (e);
+    };
+    for (const auto& ch : mapC.getChips())
+        if (ch.map == 16 || ch.map == 17 || ch.map == 1) click (ch.bounds.getCentre());
+    for (const auto& cd : mapC.getCards())
+        if (cd.country == 7) click (cd.title.getCentre());
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+    std::printf ("selection after clicks %llx (want Japan WM, US NYC-NM, Bolivia Tsimane, Korea x3)\n",
+                 (unsigned long long) proc.readTerrainSelection());
+    const auto want = (1ull << 15) | (1ull << 32) | (1ull << 1) | (7ull << 18);
+    const bool ok = proc.readTerrainSelection() == want;
+    std::printf ("%s\n", ok ? "clicks ok" : "clicks FAIL");
+    save (*ed, out.getChildFile ("editor_clicked.png"));
+    ed.reset();
+    return ok ? 0 : 1;
+}

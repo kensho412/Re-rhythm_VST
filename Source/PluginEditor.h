@@ -28,7 +28,8 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
 
 private:
-    void timerCallback() override { repaint(); }
+    void timerCallback() override;
+    void renderBackground (float scale);
     juce::Rectangle<float> square() const;
     juce::Point<float> toPad (float x, float z) const;
     void setFromMouse (juce::Point<float>);
@@ -38,6 +39,50 @@ private:
     juce::RangedAudioParameter* pz;
     std::array<float, tri::MAP * tri::MAP> map {};
     juce::Image thumb { juce::Image::RGB, tri::MAP, tri::MAP, true };
+    juce::Image background;          // black + terrain thumbnail + triangle, at screen resolution
+    bool backgroundDirty = true;
+    std::array<float, 8> lastDynamic {};   // ball, orbit, drop, segment, active
+};
+
+//==============================================================================
+// World map with one marker per country and, next to it, a card listing every participant group
+// of that country with a check box. Any number of groups (also of the same country) can be on;
+// the selected terrains are mixed with equal weight. Clicking a country name toggles all its groups.
+class TerrainMap : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
+{
+public:
+    explicit TerrainMap (TriSystemProcessor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+
+    // lon/lat window shown: the 15 countries plus sea around them for the group cards.
+    static constexpr float lonMin = -175.0f, lonMax = 185.0f, latMin = -50.0f, latMax = 82.0f;
+
+    struct Card { juce::Rectangle<float> bounds, title; int country; };
+    struct Chip { juce::Rectangle<float> bounds; int map; };
+    const std::vector<Chip>& getChips() const noexcept { return chips; }   // for tests
+    const std::vector<Card>& getCards() const noexcept { return cards; }
+
+private:
+    void timerCallback() override;
+    juce::Point<float> project (float lon, float lat) const;
+    int hitTarget (juce::Point<float>) const;   // map index of a group row, 1000 + country for a name, -1
+    int selectedIn (int country) const;
+    void clearAll();
+
+    TriSystemProcessor& proc;
+    juce::Rectangle<float> mapArea;
+    juce::Path land;
+    std::vector<Card> cards;
+    std::vector<Chip> chips;
+    TerrainBank::Selection shown = ~(TerrainBank::Selection) 0;
+    int hover = -1;
+    float markerR = 7.0f, fontH = 11.0f;
+    juce::TextButton clearButton { "clear" };
+    juce::Label summary;
 };
 
 //==============================================================================
@@ -122,10 +167,8 @@ private:
     juce::TextButton dropButton { "DROP" };
     juce::Label dropLabel;
 
-    std::array<juce::ToggleButton, TerrainBank::numCountries> countryButtons;
-    std::array<juce::ComboBox, TerrainBank::numCountries> variantBoxes;   // group (WM, LM, DA, ...)
-    std::vector<std::unique_ptr<ButtonAtt>> countryAtts;
-    std::vector<std::unique_ptr<ComboAtt>> variantAtts;
+    TerrainMap terrainMap;
+    juce::TooltipWindow tooltips { this, 500 };
     juce::Label creditLabel;
 
     juce::ComboBox modeBox;

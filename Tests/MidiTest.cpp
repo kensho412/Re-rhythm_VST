@@ -1,3 +1,4 @@
+#include <cmath>
 // Drives TriSystemProcessor like a DAW (120 BPM, 512-sample blocks, transport playing)
 // and checks the MIDI it emits.
 #include "../Source/PluginProcessor.h"
@@ -23,6 +24,17 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     TriSystemProcessor proc;
+
+    // Every parameter must report finite normalised values (hosts such as Live abort on NaN).
+    int badParams = 0;
+    for (auto* prm : proc.getParameters())
+    {
+        const float vals[] = { prm->getValue(), prm->getDefaultValue(), prm->getValueForText (prm->getText (0.5f, 64)) };
+        for (float v : vals)
+            if (! std::isfinite (v) || v < 0.0f || v > 1.0f) { ++badParams; std::printf ("bad param %s\n", prm->getName (64).toRawUTF8()); break; }
+    }
+    std::printf ("params=%d badParams=%d\n", proc.getParameters().size(), badParams);
+    if (badParams) return 2;
     const int divIdx = argc > 1 ? std::atoi (argv[1]) : SyncDiv::defaultIndex;
     auto* div = proc.apvts.getParameter (ParamID::syncDiv);
     div->setValueNotifyingHost (div->convertTo0to1 ((float) divIdx));

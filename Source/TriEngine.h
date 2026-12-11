@@ -78,14 +78,37 @@ inline V2 keepInside (V2 p)
     return c;
 }
 
-// Geometry of the orbit path for a ball position P: the three segments AJ, CI, BH
-// cut by lines through P parallel to the triangle's sides.
+// Rhythm triangle of Jacoby et al. (2024), Nat. Hum. Behav. 8, 846-877.
+// A rhythm with inter-onset intervals (s1, s2, s3) is the point (s1 P1 + s2 P2 + s3 P3) / s (p. 860),
+// with P1 = A (bottom left), P2 = B (bottom right), P3 = C (apex).
+// The priors in Fig. 3b are drawn only over the inner triangle where every interval is >= 300 ms of a
+// 2000 ms cycle (p. 848), i.e. every proportion is >= 0.15. The terrain images fill the physics triangle,
+// so a ball at barycentric (b1, b2, b3) stands for the proportions s_i / s = INNER_MIN + INNER_SPAN * b_i.
+constexpr float INNER_MIN  = 0.15f;
+constexpr float INNER_SPAN = 1.0f - 3.0f * INNER_MIN;   // 0.55
+
+// Barycentric coordinates of p with respect to (A, B, C), clamped to the triangle and normalised.
+inline void barycentric (V2 p, float& b1, float& b2, float& b3)
+{
+    const float den = (TB.z - TC.z) * (TA.x - TC.x) + (TC.x - TB.x) * (TA.z - TC.z);
+    b1 = ((TB.z - TC.z) * (p.x - TC.x) + (TC.x - TB.x) * (p.z - TC.z)) / den;
+    b2 = ((TC.z - TA.z) * (p.x - TC.x) + (TA.x - TC.x) * (p.z - TC.z)) / den;
+    b1 = std::max (b1, 0.0f); b2 = std::max (b2, 0.0f);
+    b3 = std::max (1.0f - b1 - b2, 0.0f);
+    const float s = b1 + b2 + b3;
+    b1 /= s; b2 /= s; b3 /= s;
+}
+
+// Orbit for a ball position P: one cycle plays corner A, waits s1, plays B, waits s2, plays C, waits s3.
+// Each segment is drawn along the side leaving its corner (A->H on AB, B->I on BC, C->J on CA),
+// covering the fraction s_i / s of that side; w[i] = s_i / s is the share of the cycle it takes.
 struct OrbitGeom
 {
     bool valid = false;
-    V2 start[3], end[3];   // seg0 = A->J, seg1 = C->I, seg2 = B->H
-    float len[3] {};
-    float total = 0.0f;
+    V2 start[3], end[3];   // seg0 = A->H, seg1 = B->I, seg2 = C->J
+    float len[3] {};       // drawn lengths (display only)
+    float w[3] {};         // interval proportions s1/s, s2/s, s3/s (timing)
+    float total = 0.0f;    // sum of w (= 1)
     V2 H, J, I, P;
 };
 
@@ -152,70 +175,36 @@ public:
     {
         OrbitGeom g;
         g.P = P;
-        V2 H, J, I;
-        const bool ok = pickRay (P, { TC.x - TB.x, TC.z - TB.z }, TA, TB, H)
-                     && pickRay (P, { TA.x - TB.x, TA.z - TB.z }, TC, TA, J)
-                     && pickRay (P, { TC.x - TA.x, TC.z - TA.z }, TB, TC, I);
-        if (! ok) return g;
-        g.H = H; g.J = J; g.I = I;
-        g.start[0] = TA; g.end[0] = J;
-        g.start[1] = TC; g.end[1] = I;
-        g.start[2] = TB; g.end[2] = H;
-        g.total = 0.0f;
+        float b[3];
+        barycentric (P, b[0], b[1], b[2]);
+        const V2 corner[3] { TA, TB, TC };
         for (int i = 0; i < 3; ++i)
         {
-            g.len[i] = std::hypot (g.end[i].x - g.start[i].x, g.end[i].z - g.start[i].z);
-            g.total += g.len[i];
+            const V2 s0 = corner[i], s1 = corner[(i + 1) % 3];
+            g.w[i] = INNER_MIN + INNER_SPAN * b[i];
+            g.start[i] = s0;
+            g.end[i] = { s0.x + (s1.x - s0.x) * g.w[i], s0.z + (s1.z - s0.z) * g.w[i] };
+            g.len[i] = std::hypot (g.end[i].x - s0.x, g.end[i].z - s0.z);
+            g.total += g.w[i];
         }
+        g.H = g.end[0]; g.I = g.end[1]; g.J = g.end[2];
         g.valid = g.total > 1e-6f;
         return g;
     }
 
-    // Constant-speed position along AJ -> CI -> BH for phase in [0,1). Returns segment index.
+    // Position along A->H, B->I, C->J for phase in [0,1); each segment takes the share w[i] of the cycle.
     static int segmentAt (const OrbitGeom& g, double phase, V2* out)
     {
         const float d = (float) phase * g.total;
         int seg; float num, den;
-        if (d <= g.len[0])                  { seg = 0; num = d;                         den = g.len[0]; }
-        else if (d <= g.len[0] + g.len[1])  { seg = 1; num = d - g.len[0];              den = g.len[1]; }
-        else                                { seg = 2; num = d - g.len[0] - g.len[1];   den = g.len[2]; }
+        if (d <= g.w[0])                { seg = 0; num = d;                   den = g.w[0]; }
+        else if (d <= g.w[0] + g.w[1])  { seg = 1; num = d - g.w[0];          den = g.w[1]; }
+        else                            { seg = 2; num = d - g.w[0] - g.w[1]; den = g.w[2]; }
         const float t = den > 1e-6f ? num / den : 0.0f;
         if (out != nullptr)
             *out = { g.start[seg].x + (g.end[seg].x - g.start[seg].x) * t,
                      g.start[seg].z + (g.end[seg].z - g.start[seg].z) * t };
         return seg;
-    }
-
-private:
-    static float cross2 (float ax, float ay, float bx, float by) { return ax * by - ay * bx; }
-
-    static bool raySeg (V2 P, V2 d, V2 s0, V2 s1, V2& out)
-    {
-        const float sx = s1.x - s0.x, sz = s1.z - s0.z;
-        const float den = cross2 (d.x, d.z, sx, sz);
-        if (std::abs (den) < 1e-6f) return false;
-        const float qx = s0.x - P.x, qz = s0.z - P.z;
-        const float t = cross2 (qx, qz, sx, sz) / den;
-        const float u = cross2 (qx, qz, d.x, d.z) / den;
-        if (t >= 0 && u >= 0 && u <= 1) { out = { P.x + t * d.x, P.z + t * d.z }; return true; }
-        return false;
-    }
-
-    static bool pickRay (V2 P, V2 d, V2 s0, V2 s1, V2& out)
-    {
-        V2 p1, p2;
-        const bool h1 = raySeg (P, d, s0, s1, p1);
-        const bool h2 = raySeg (P, { -d.x, -d.z }, s0, s1, p2);
-        if (h1 && h2)
-        {
-            const float d1 = (p1.x - P.x) * (p1.x - P.x) + (p1.z - P.z) * (p1.z - P.z);
-            const float d2 = (p2.x - P.x) * (p2.x - P.x) + (p2.z - P.z) * (p2.z - P.z);
-            out = d1 <= d2 ? p1 : p2;
-            return true;
-        }
-        if (h1) { out = p1; return true; }
-        if (h2) { out = p2; return true; }
-        return false;
     }
 };
 } // namespace tri

@@ -1,8 +1,9 @@
 #include "PluginEditor.h"
+#include "WorldMap.h"
 
 namespace
 {
-const char* const kSegNames[3] = { "A-J", "C-I", "B-H" };
+const char* const kSegNames[3] = { "A-H", "B-I", "C-J" };
 
 juce::String noteName (int n) { return juce::MidiMessage::getMidiNoteName (n, true, true, 3); }
 
@@ -51,14 +52,36 @@ juce::Point<float> DropPad::toPad (float x, float z) const
              sq.getY() + (z + 100.0f) / 200.0f * sq.getHeight() };
 }
 
-void DropPad::paint (juce::Graphics& g)
+void DropPad::timerCallback()
+{
+    // Rebuild the cached terrain layer only while the blended map is changing.
+    std::array<float, tri::MAP * tri::MAP> now;
+    proc.copyPhysicsMap (now);
+    float diff = 0.0f;
+    for (size_t i = 0; i < now.size(); ++i) diff = juce::jmax (diff, std::abs (now[i] - map[i]));
+    if (diff > 1.0e-4f) { map = now; backgroundDirty = true; }
+
+    const auto& v = proc.vis;
+    const std::array<float, 8> dyn { v.ballX.load(), v.ballZ.load(), v.orbitX.load(), v.orbitZ.load(),
+                                     px->getValue(), pz->getValue(), (float) v.segment.load(),
+                                     v.active.load() ? 1.0f : 0.0f };
+    if (backgroundDirty || dyn != lastDynamic)
+    {
+        lastDynamic = dyn;
+        repaint();
+    }
+}
+
+void DropPad::renderBackground (float scale)
 {
     const auto sq = square();
+    background = juce::Image (juce::Image::RGB, juce::jmax (1, juce::roundToInt (getWidth() * scale)),
+                              juce::jmax (1, juce::roundToInt (getHeight() * scale)), true);
+    juce::Graphics g (background);
+    g.addTransform (juce::AffineTransform::scale (scale));
+    g.fillAll (TriColours::bg);
     g.setColour (juce::Colours::black);
     g.fillRect (sq);
-
-    // terrain thumbnail from the live physics map
-    proc.copyPhysicsMap (map);
     {
         juce::Image::BitmapData bd (thumb, juce::Image::BitmapData::writeOnly);
         for (int r = 0; r < tri::MAP; ++r)
@@ -82,6 +105,16 @@ void DropPad::paint (juce::Graphics& g)
     g.drawText ("A", juce::Rectangle<float> (A.x - 16, A.y, 14, 14), juce::Justification::centred);
     g.drawText ("B", juce::Rectangle<float> (B.x + 2,  B.y, 14, 14), juce::Justification::centred);
     g.drawText ("C", juce::Rectangle<float> (C.x - 7,  C.y - 15, 14, 14), juce::Justification::centred);
+    backgroundDirty = false;
+}
+
+void DropPad::paint (juce::Graphics& g)
+{
+    const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+    if (backgroundDirty || background.getWidth() != juce::roundToInt (getWidth() * scale)
+                        || background.getHeight() != juce::roundToInt (getHeight() * scale))
+        renderBackground (scale);
+    g.drawImage (background, getLocalBounds().toFloat());
 
     if (proc.vis.active.load())
     {
@@ -139,8 +172,292 @@ void DropPad::mouseUp (const juce::MouseEvent&)
 }
 
 //==============================================================================
+namespace
+{
+// Top-left corner (lon, lat) of each country's group card, placed over the sea (or empty land)
+// near the country so that no two cards overlap; a leader line joins card and marker.
+// Index = TerrainCatalog country order.
+struct CardPos { float lon, lat; };
+constexpr CardPos kCardPos[TerrainBank::numCountries] = {
+    { -128.0f,   8.0f },   // Bolivia   (Pacific)
+    {   42.0f, -30.0f },   // Botswana  (Indian Ocean)
+    {  -36.0f,   6.0f },   // Brazil    (Atlantic)
+    {   20.0f,  80.0f },   // Bulgaria  (Arctic)
+    {   78.0f,  72.0f },   // China     (Siberia)
+    {   84.0f,  12.0f },   // India     (Bay of Bengal)
+    {  150.0f,  44.0f },   // Japan     (Pacific)
+    {  112.0f,  72.0f },   // Korea     (Siberia)
+    {  -42.0f,  38.0f },   // Mali      (Atlantic)
+    {  -14.0f, -24.0f },   // Namibia   (South Atlantic)
+    {  -12.0f,  80.0f },   // Sweden    (Arctic)
+    {   48.0f,  80.0f },   // Turkey    (Arctic)
+    {  -50.0f,  80.0f },   // UK        (Greenland)
+    { -172.0f,  50.0f },   // US        (Pacific)
+    {  -52.0f, -30.0f },   // Uruguay   (South Atlantic)
+};
+} // namespace
+
+TerrainMap::TerrainMap (TriSystemProcessor& p) : proc (p)
+{
+    clearButton.setTooltip ("Switch every group off (stops the system)");
+    clearButton.onClick = [this] { clearAll(); };
+    addAndMakeVisible (clearButton);
+    summary.setFont (juce::FontOptions (11.0f));
+    summary.setColour (juce::Label::textColourId, TriColours::dim);
+    summary.setMinimumHorizontalScale (0.6f);
+    addAndMakeVisible (summary);
+    startTimerHz (15);
+}
+
+juce::Point<float> TerrainMap::project (float lon, float lat) const
+{
+    return { mapArea.getX() + (lon - lonMin) / (lonMax - lonMin) * mapArea.getWidth(),
+             mapArea.getY() + (latMax - lat) / (latMax - latMin) * mapArea.getHeight() };
+}
+
+void TerrainMap::resized()
+{
+    auto r = getLocalBounds().toFloat();
+    auto bottom = getLocalBounds().removeFromBottom (20);
+    clearButton.setBounds (bottom.removeFromRight (52).reduced (0, 1));
+    summary.setBounds (bottom);
+    r.removeFromBottom (22);
+
+    // Equirectangular, aspect kept, centred.
+    const float aspect = (lonMax - lonMin) / (latMax - latMin);
+    const float w = juce::jmin (r.getWidth(), r.getHeight() * aspect);
+    mapArea = r.withSizeKeepingCentre (w, w / aspect);
+    markerR = juce::jlimit (5.0f, 10.0f, mapArea.getHeight() * 0.03f);
+    fontH = juce::jlimit (10.0f, 15.0f, mapArea.getHeight() * 0.046f);
+
+    land.clear();
+    for (int poly = 0; poly < WorldMap::numPolys; ++poly)
+    {
+        // Pieces lying wholly west of the window (east tip of Siberia) are drawn past the east edge.
+        float maxLon = -1000.0f;
+        for (int i = WorldMap::polyStart[poly]; i < WorldMap::polyStart[poly + 1]; ++i)
+            maxLon = juce::jmax (maxLon, WorldMap::points[2 * i] * 0.1f);
+        const float shift = maxLon < lonMin ? 360.0f : 0.0f;
+
+        for (int i = WorldMap::polyStart[poly]; i < WorldMap::polyStart[poly + 1]; ++i)
+        {
+            const float lon = WorldMap::points[2 * i] * 0.1f + shift;
+            const float lat = WorldMap::points[2 * i + 1] * 0.1f;
+            const auto pt = project (lon, lat);
+            if (i == WorldMap::polyStart[poly]) land.startNewSubPath (pt); else land.lineTo (pt);
+        }
+        land.closeSubPath();
+    }
+
+    // Cards: country name, then one check row per group.
+    const juce::Font titleFont (juce::FontOptions (fontH, juce::Font::bold));
+    const juce::Font rowFont (juce::FontOptions (fontH * 0.92f));
+    const float rowH = std::round (fontH * 1.35f), pad = 3.0f, box = std::round (fontH * 0.85f);
+    cards.clear();
+    chips.clear();
+    for (int c = 0; c < TerrainBank::numCountries; ++c)
+    {
+        const auto& cc = TerrainCatalog::countries[c];
+        float wMax = juce::GlyphArrangement::getStringWidth (titleFont, cc.name);
+        for (int v = 0; v < cc.numVariants; ++v)
+            wMax = juce::jmax (wMax, box + 4.0f + juce::GlyphArrangement::getStringWidth (rowFont, TerrainBank::groupLabel (cc.firstMap + v)));
+        const auto tl = project (kCardPos[c].lon, kCardPos[c].lat);
+        Card card;
+        card.country = c;
+        card.bounds = { tl.x, tl.y, wMax + 2.0f * pad + 2.0f, rowH * (float) (cc.numVariants + 1) + pad };
+        card.title = { tl.x + pad, tl.y + 1.0f, card.bounds.getWidth() - 2.0f * pad, rowH };
+        cards.push_back (card);
+        for (int v = 0; v < cc.numVariants; ++v)
+            chips.push_back ({ { tl.x + pad, tl.y + 1.0f + rowH * (float) (v + 1), card.bounds.getWidth() - 2.0f * pad, rowH },
+                               cc.firstMap + v });
+    }
+    repaint();
+}
+
+int TerrainMap::selectedIn (int country) const
+{
+    const auto& c = TerrainCatalog::countries[country];
+    return TerrainBank::count ((shown >> c.firstMap) & ((TerrainBank::Selection (1) << c.numVariants) - 1));
+}
+
+int TerrainMap::hitTarget (juce::Point<float> pos) const
+{
+    for (const auto& ch : chips)
+        if (ch.bounds.contains (pos)) return ch.map;
+    for (const auto& cd : cards)
+        if (cd.title.contains (pos)) return 1000 + cd.country;
+    return -1;
+}
+
+void TerrainMap::timerCallback()
+{
+    const auto sel = proc.readTerrainSelection();
+    if (sel == shown)
+        return;
+    shown = sel;
+
+    juce::StringArray names;
+    for (int m = 0; m < TerrainBank::numMaps; ++m)
+        if (sel >> m & 1)
+            names.add (juce::String (TerrainBank::name (TerrainBank::countryOf (m))) + " " + TerrainBank::groupLabel (m));
+    const int n = names.size();
+    summary.setText (n == 0 ? juce::String ("no group selected - system stopped")
+                            : (n == 1 ? juce::String ("1 group: ") : juce::String (n) + " groups mixed (equal weight): ") + names.joinIntoString (", "),
+                     juce::dontSendNotification);
+    summary.setTooltip (names.joinIntoString ("\n"));
+    repaint();
+}
+
+void TerrainMap::paint (juce::Graphics& g)
+{
+    g.setColour (juce::Colour (0xff10141b));
+    g.fillRoundedRectangle (mapArea.expanded (4.0f), 4.0f);
+
+    g.saveState();
+    g.reduceClipRegion (mapArea.expanded (4.0f).toNearestInt());
+    g.setColour (juce::Colour (0xff222833));
+    g.fillPath (land);
+    g.setColour (juce::Colour (0xff3a4250));
+    g.strokePath (land, juce::PathStrokeType (0.8f));
+    g.restoreState();
+
+    // leader lines + markers
+    for (const auto& cd : cards)
+    {
+        const auto& cc = TerrainCatalog::countries[cd.country];
+        const auto p = project (cc.lon, cc.lat);
+        const int n = selectedIn (cd.country);
+        const auto q = cd.bounds.getConstrainedPoint (p);
+        g.setColour ((n > 0 ? TriColours::ball : TriColours::dim).withAlpha (0.55f));
+        g.drawLine ({ p, q }, 1.0f);
+
+        const auto dot = juce::Rectangle<float> (markerR * 2.0f, markerR * 2.0f).withCentre (p);
+        if (n > 0)
+        {
+            g.setColour (TriColours::ball);
+            g.fillEllipse (dot);
+            g.setColour (juce::Colours::black);
+            g.setFont (juce::FontOptions (markerR * 1.4f, juce::Font::bold));
+            g.drawText (juce::String (n), dot, juce::Justification::centred);
+        }
+        else
+        {
+            g.setColour (TriColours::panel);
+            g.fillEllipse (dot);
+            g.setColour (TriColours::dim);
+            g.drawEllipse (dot.reduced (0.5f), 1.2f);
+        }
+    }
+
+    // cards
+    const float box = std::round (fontH * 0.85f);
+    for (const auto& cd : cards)
+    {
+        const int n = selectedIn (cd.country);
+        g.setColour (TriColours::panel.withAlpha (0.92f));
+        g.fillRoundedRectangle (cd.bounds, 3.0f);
+        g.setColour (n > 0 ? TriColours::ball.withAlpha (0.8f) : TriColours::dim.withAlpha (0.5f));
+        g.drawRoundedRectangle (cd.bounds.reduced (0.5f), 3.0f, 1.0f);
+
+        const bool hotTitle = hover == 1000 + cd.country;
+        g.setColour (n > 0 ? TriColours::ball : (hotTitle ? juce::Colours::white : TriColours::text));
+        g.setFont (juce::FontOptions (fontH, juce::Font::bold));
+        g.drawText (TerrainBank::name (cd.country), cd.title, juce::Justification::centredLeft);
+    }
+    g.setFont (juce::FontOptions (fontH * 0.92f));
+    for (const auto& ch : chips)
+    {
+        const bool on = (shown >> ch.map & 1) != 0;
+        const bool hot = hover == ch.map;
+        if (hot)
+        {
+            g.setColour (TriColours::orbit.withAlpha (0.18f));
+            g.fillRect (ch.bounds);
+        }
+        const auto b = juce::Rectangle<float> (box, box).withCentre ({ ch.bounds.getX() + box * 0.5f + 1.0f, ch.bounds.getCentreY() });
+        if (on)
+        {
+            g.setColour (TriColours::ball);
+            g.fillRoundedRectangle (b, 2.0f);
+            juce::Path tick;
+            tick.startNewSubPath (b.getX() + b.getWidth() * 0.2f, b.getCentreY());
+            tick.lineTo (b.getX() + b.getWidth() * 0.42f, b.getBottom() - b.getHeight() * 0.22f);
+            tick.lineTo (b.getRight() - b.getWidth() * 0.18f, b.getY() + b.getHeight() * 0.22f);
+            g.setColour (juce::Colours::black);
+            g.strokePath (tick, juce::PathStrokeType (1.6f));
+        }
+        else
+        {
+            g.setColour (hot ? TriColours::text : TriColours::dim);
+            g.drawRoundedRectangle (b.reduced (0.5f), 2.0f, 1.0f);
+        }
+        g.setColour (on ? TriColours::ball : (hot ? juce::Colours::white : TriColours::text.withAlpha (0.8f)));
+        g.drawText (TerrainBank::groupLabel (ch.map), ch.bounds.withTrimmedLeft (box + 5.0f), juce::Justification::centredLeft);
+    }
+}
+
+void TerrainMap::mouseMove (const juce::MouseEvent& e)
+{
+    const int h = hitTarget (e.position);
+    if (h != hover)
+    {
+        hover = h;
+        setMouseCursor (h >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        if (h >= 0 && h < 1000)
+        {
+            const auto kind = TerrainBank::groupKind (h);
+            setTooltip (juce::String (TerrainBank::name (TerrainBank::countryOf (h))) + " " + TerrainBank::groupLabel (h)
+                        + ": " + TerrainBank::groupKindDescription (kind));
+        }
+        else
+            setTooltip (h >= 1000 ? "click: switch all groups of this country on / off" : juce::String());
+        repaint();
+    }
+}
+
+void TerrainMap::mouseExit (const juce::MouseEvent&)
+{
+    if (hover >= 0) { hover = -1; repaint(); }
+}
+
+void TerrainMap::mouseDown (const juce::MouseEvent& e)
+{
+    const int h = hitTarget (e.position);
+    auto set = [this] (int m, bool on) {
+        auto* prm = proc.apvts.getParameter (ParamID::group (m));
+        prm->beginChangeGesture();
+        prm->setValueNotifyingHost (on ? 1.0f : 0.0f);
+        prm->endChangeGesture();
+    };
+    if (h >= 0 && h < 1000)
+        set (h, (proc.readTerrainSelection() >> h & 1) == 0);
+    else if (h >= 1000)
+    {
+        // Country name: all of its groups on, or all off if they already are all on.
+        const auto& cc = TerrainCatalog::countries[h - 1000];
+        const bool allOn = selectedIn (h - 1000) == cc.numVariants;
+        for (int v = 0; v < cc.numVariants; ++v)
+            set (cc.firstMap + v, ! allOn);
+    }
+    timerCallback();
+}
+
+void TerrainMap::clearAll()
+
+{
+    for (int m = 0; m < TerrainBank::numMaps; ++m)
+    {
+        auto* prm = proc.apvts.getParameter (ParamID::group (m));
+        if (prm->getValue() < 0.5f) continue;
+        prm->beginChangeGesture();
+        prm->setValueNotifyingHost (0.0f);
+        prm->endChangeGesture();
+    }
+}
+
+//==============================================================================
 TriSystemEditor::TriSystemEditor (TriSystemProcessor& p)
-    : AudioProcessorEditor (p), proc (p), view (p), pad (p)
+    : AudioProcessorEditor (p), proc (p), view (p), pad (p), terrainMap (p)
 {
     lnf.setColourScheme (juce::LookAndFeel_V4::getMidnightColourScheme());
     lnf.setColour (juce::ResizableWindow::backgroundColourId, TriColours::bg);
@@ -159,22 +476,7 @@ TriSystemEditor::TriSystemEditor (TriSystemProcessor& p)
     addAndMakeVisible (dropLabel);
     styleLabel (dropLabel, {});
 
-    for (int i = 0; i < TerrainBank::numCountries; ++i)
-    {
-        auto& b = countryButtons[(size_t) i];
-        b.setButtonText (TerrainBank::name (i));
-        addAndMakeVisible (b);
-        countryAtts.push_back (std::make_unique<ButtonAtt> (proc.apvts, ParamID::country (i), b));
-
-        auto& cb = variantBoxes[(size_t) i];
-        for (int v = 0; v < TerrainBank::numVariants (i); ++v)
-            cb.addItem (TerrainBank::variantLabel (i, v), v + 1);
-        cb.setEnabled (TerrainBank::numVariants (i) > 1);
-        cb.setTooltip ("NM non-musicians / WM musicians (Western) / LM musicians (local) / "
-                       "DA dancers / ST students / OL online");
-        addAndMakeVisible (cb);
-        variantAtts.push_back (std::make_unique<ComboAtt> (proc.apvts, ParamID::variant (i), cb));
-    }
+    addAndMakeVisible (terrainMap);
     creditLabel.setText ("Terrain: rhythm priors, Fig. 3b of Jacoby et al., Nat. Hum. Behav. 8, 846-877 (2024), CC BY 4.0",
                          juce::dontSendNotification);
     creditLabel.setFont (juce::FontOptions (10.0f));
@@ -233,8 +535,8 @@ TriSystemEditor::TriSystemEditor (TriSystemProcessor& p)
     selectSlot (0);
 
     setResizable (true, true);
-    setResizeLimits (1000, 760, 2600, 1800);
-    setSize (1200, 860);
+    setResizeLimits (1180, 860, 2600, 1800);
+    setSize (1320, 980);
     startTimerHz (30);
 }
 
@@ -277,17 +579,26 @@ void TriSystemEditor::timerCallback()
         slotButtons[(size_t) i].setButtonText (juce::String (i + 1) + "  " + kSegNames[i] + "   " + noteName (n));
     }
 
+    // Flashes only touch their own key, so repaint just that key (the whole keyboard is costly).
+    std::array<bool, 3> flashDirty {};
     const auto ec = proc.vis.eventCount.load();
     if (ec != lastEvent)
     {
         lastEvent = ec;
         const int s = proc.vis.lastEventSeg.load();
-        if (s >= 0 && s < 3) keyboard.flash[(size_t) s] = 1.0f;
-        kbDirty = true;
+        if (s >= 0 && s < 3) { keyboard.flash[(size_t) s] = 1.0f; flashDirty[(size_t) s] = true; }
     }
-    for (auto& f : keyboard.flash)
-        if (f > 0.0f) { f = f < 0.02f ? 0.0f : f * 0.82f; kbDirty = true; }
-    if (kbDirty) keyboard.repaint();
+    for (size_t i = 0; i < 3; ++i)
+    {
+        auto& f = keyboard.flash[i];
+        if (f > 0.0f) { f = f < 0.02f ? 0.0f : f * 0.82f; flashDirty[i] = true; }
+    }
+    if (kbDirty)
+        keyboard.repaint();
+    else
+        for (size_t i = 0; i < 3; ++i)
+            if (flashDirty[i])
+                keyboard.repaint (keyboard.getRectangleForKey (keyboard.notes[i]).getSmallestIntegerContainer());
 
     const bool sync = proc.apvts.getRawParameterValue (ParamID::syncMode)->load() < 0.5f;
     divKnob.setEnabled (sync);   beatsLabel.setEnabled (sync);
@@ -321,8 +632,12 @@ void TriSystemEditor::paint (juce::Graphics& g)
 
     const int top = view.getBottom() + 8;
     header ({ pad.getX(), top, 200, 18 }, "DROP POSITION");
-    header ({ countryButtons[0].getX(), top, 200, 18 }, "TERRAIN");
-    header ({ countryButtons[0].getX(), modeBox.getY() - 22, 200, 18 }, "ORBIT");
+    header ({ terrainMap.getX(), top, 80, 18 }, "TERRAIN");
+    g.setColour (TriColours::dim);
+    g.setFont (juce::FontOptions (11.0f));
+    g.drawText ("NM non-musicians   WM musicians (Western)   LM musicians (local)   DA dancers   ST students   OL online",
+                juce::Rectangle<int> (terrainMap.getX() + 70, top, terrainMap.getWidth() - 70, 18), juce::Justification::centredLeft, true);
+    header ({ terrainMap.getX(), modeBox.getY() - 22, 200, 18 }, "ORBIT");
     header ({ slotButtons[0].getX(), top, 300, 18 }, "MIDI OUT  -  select a corner, then click a key");
 }
 
@@ -330,7 +645,7 @@ void TriSystemEditor::resized()
 {
     auto r = getLocalBounds().reduced (10);
     const int kbH = 78;
-    const int panelH = 300;
+    const int panelH = juce::jlimit (400, 640, (int) (getHeight() * 0.45f));
 
     creditLabel.setBounds (r.removeFromBottom (14));
     auto kb = r.removeFromBottom (kbH);
@@ -356,22 +671,15 @@ void TriSystemEditor::resized()
     panel.removeFromLeft (20);
 
     // --- terrain + orbit column
-    auto tc = panel.removeFromLeft (juce::jmin (620, panel.getWidth() * 3 / 5));
+    auto tc = panel.removeFromLeft (juce::jmax (300, panel.getWidth() - 360));
     {
-        auto grid = tc.removeFromTop (5 * 26);
-        const int cw = grid.getWidth() / 3;
-        for (int i = 0; i < TerrainBank::numCountries; ++i)
-        {
-            juce::Rectangle<int> cell (grid.getX() + (i % 3) * cw, grid.getY() + (i / 3) * 26, cw - 6, 26);
-            countryButtons[(size_t) i].setBounds (cell.removeFromLeft (92));
-            variantBoxes[(size_t) i].setBounds (cell.reduced (0, 2));
-        }
-        tc.removeFromTop (24);
-        auto left = tc.removeFromLeft (170);
+        auto orbit = tc.removeFromBottom (100);
+        tc.removeFromBottom (24);   // ORBIT header
+        terrainMap.setBounds (tc);
+        auto left = orbit.removeFromLeft (170);
         modeBox.setBounds (left.removeFromTop (26).removeFromLeft (160));
-        auto knobs = tc.withHeight (juce::jmin (tc.getHeight(), 118));
-        auto k1 = knobs.removeFromLeft (100);
-        auto k2 = knobs.removeFromLeft (100);
+        auto k1 = orbit.removeFromLeft (100);
+        auto k2 = orbit.removeFromLeft (100);
         beatsLabel.setBounds (k1.removeFromTop (16));
         divKnob.setBounds (k1);
         secondsLabel.setBounds (k2.removeFromTop (16));

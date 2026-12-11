@@ -10,7 +10,8 @@
 namespace TerrainCatalog
 {
 struct Variant { const char* label; const char* resource; };
-struct Country { const char* name; const char* code; int firstMap; int numVariants; int defaultVariant; };
+// lat/lon: approximate marker position on the world-map picker (degrees).
+struct Country { const char* name; const char* code; int firstMap; int numVariants; int defaultVariant; float lat, lon; };
 
 constexpr int numCountries = 15;
 constexpr int numMaps = 39;
@@ -58,22 +59,22 @@ inline constexpr Variant variants[numMaps] = {
     { "ST", "Uruguay_ST_jpg" },   // Uruguay ST (Fig. 3b row 8, col 3)
 };
 
-// Index order matches the parameter IDs country0..country14 of earlier versions.
+// Index order matches the parameter IDs country0..country14 of v0.1-v0.3 (used to migrate old states).
 inline constexpr Country countries[numCountries] = {
-    { "Bolivia", "bl", 0, 5, 1 },
-    { "Botswana", "bt", 5, 2, 0 },
-    { "Brazil", "br", 7, 2, 0 },
-    { "Bulgaria", "bg", 9, 2, 0 },
-    { "China", "ch", 11, 1, 0 },
-    { "India", "id", 12, 3, 0 },
-    { "Japan", "jp", 15, 3, 0 },
-    { "Korea", "kr", 18, 3, 0 },
-    { "Mali", "ml", 21, 3, 1 },
-    { "Namibia", "nm", 24, 2, 0 },
-    { "Sweden", "sw", 26, 1, 0 },
-    { "Turkey", "tk", 27, 2, 0 },
-    { "UK", "uk", 29, 2, 0 },
-    { "US", "us", 31, 6, 0 },
-    { "Uruguay", "ur", 37, 2, 0 },
+    { "Bolivia", "bl", 0, 5, 1, -16.5f, -64.5f },
+    { "Botswana", "bt", 5, 2, 0, -22.5f, 25.5f },
+    { "Brazil", "br", 7, 2, 0, -10.0f, -51.0f },
+    { "Bulgaria", "bg", 9, 2, 0, 43.5f, 24.0f },
+    { "China", "ch", 11, 1, 0, 34.0f, 103.0f },
+    { "India", "id", 12, 3, 0, 22.0f, 79.0f },
+    { "Japan", "jp", 15, 3, 0, 37.0f, 139.5f },
+    { "Korea", "kr", 18, 3, 0, 36.5f, 127.5f },
+    { "Mali", "ml", 21, 3, 1, 17.0f, -3.5f },
+    { "Namibia", "nm", 24, 2, 0, -20.5f, 16.0f },
+    { "Sweden", "sw", 26, 1, 0, 62.0f, 15.5f },
+    { "Turkey", "tk", 27, 2, 0, 39.0f, 35.5f },
+    { "UK", "uk", 29, 2, 0, 53.5f, -2.0f },
+    { "US", "us", 31, 6, 0, 39.5f, -98.0f },
+    { "Uruguay", "ur", 37, 2, 0, -32.8f, -56.0f },
 };
 } // namespace TerrainCatalog

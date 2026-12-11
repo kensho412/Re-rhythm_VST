@@ -128,6 +128,13 @@ def main(fig, outdir, olddir=None, catalog=None):
 ORDER = ["Bolivia", "Botswana", "Brazil", "Bulgaria", "China", "India", "Japan", "Korea",
          "Mali", "Namibia", "Sweden", "Turkey", "UK", "US", "Uruguay"]
 CODES = ["bl", "bt", "br", "bg", "ch", "id", "jp", "kr", "ml", "nm", "sw", "tk", "uk", "us", "ur"]
+# Approximate marker position (lat, lon) on the world-map picker. Country interiors, nudged apart where
+# neighbours would overlap (Namibia/Botswana, Bulgaria/Turkey, Korea/Japan); not the exact study sites.
+LATLON = {"Bolivia": (-16.5, -64.5), "Botswana": (-22.5, 25.5), "Brazil": (-10.0, -51.0),
+          "Bulgaria": (43.5, 24.0), "China": (34.0, 103.0), "India": (22.0, 79.0),
+          "Japan": (37.0, 139.5), "Korea": (36.5, 127.5), "Mali": (17.0, -3.5),
+          "Namibia": (-20.5, 16.0), "Sweden": (62.0, 15.5), "Turkey": (39.0, 35.5),
+          "UK": (53.5, -2.0), "US": (39.5, -98.0), "Uruguay": (-32.8, -56.0)}
 
 
 def write_catalog(items, path):
@@ -136,7 +143,8 @@ def write_catalog(items, path):
     for ci, c in enumerate(ORDER):
         vs = [o for o in items if o["country"] == c]
         d = [i for i, o in enumerate(vs) if o.get("default")]
-        clines.append(f'    {{ "{c}", "{CODES[ci]}", {idx}, {len(vs)}, {d[0] if d else 0} }},')
+        la, lo = LATLON[c]
+        clines.append(f'    {{ "{c}", "{CODES[ci]}", {idx}, {len(vs)}, {d[0] if d else 0}, {la:.1f}f, {lo:.1f}f }},')
         for o in vs:
             res = o["file"].replace(".", "_").replace("-", "_")
             vlines.append(f'    {{ "{o["variant"]}", "{res}" }},   // {c} {o["variant"]} (Fig. 3b row {o["row"] + 1}, col {o["col"] + 1})')
@@ -155,7 +163,8 @@ def write_catalog(items, path):
 namespace TerrainCatalog
 {{
 struct Variant {{ const char* label; const char* resource; }};
-struct Country {{ const char* name; const char* code; int firstMap; int numVariants; int defaultVariant; }};
+// lat/lon: approximate marker position on the world-map picker (degrees).
+struct Country {{ const char* name; const char* code; int firstMap; int numVariants; int defaultVariant; float lat, lon; }};
 
 constexpr int numCountries = {len(ORDER)};
 constexpr int numMaps = {idx};
@@ -165,7 +174,7 @@ inline constexpr Variant variants[numMaps] = {{
 {nl.join(vlines)}
 }};
 
-// Index order matches the parameter IDs country0..country14 of earlier versions.
+// Index order matches the parameter IDs country0..country14 of v0.1-v0.3 (used to migrate old states).
 inline constexpr Country countries[numCountries] = {{
 {nl.join(clines)}
 }};
