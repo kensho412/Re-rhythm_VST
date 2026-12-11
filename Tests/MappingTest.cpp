@@ -23,5 +23,16 @@ int main(){
     printf("%d:%d:%d inner=%d played %.4f %.4f %.4f  maxerr %.5f\n",r[0],r[1],r[2],inside,ioi[0]*s,ioi[1]*s,ioi[2]*s,err);
     if(inside && err>1e-3) ++bad;
   }
+  // Orbit geometry (TD construction): H, I, J lie on lines through the ball parallel to BC, CA, AB,
+  // and the segments H->B, I->C, J->A end at the corners.
+  const V2 pts[]={{0,40},{-50,60},{30,10},{0,-60},{60,65},{-5,30}};
+  for(auto P:pts){
+    auto g=TriEngine::geometryFor(keepInside(P));
+    auto par=[&](V2 X,V2 s0,V2 s1){ double dx=X.x-g.P.x,dz=X.z-g.P.z,sx=s1.x-s0.x,sz=s1.z-s0.z; return std::fabs(dx*sz-dz*sx)/std::hypot(sx,sz); };
+    double e=std::fmax(par(g.H,TB,TC),std::fmax(par(g.I,TC,TA),par(g.J,TA,TB)));
+    double ce=std::fmax(std::hypot(g.end[0].x-TB.x,g.end[0].z-TB.z),std::fmax(std::hypot(g.end[1].x-TC.x,g.end[1].z-TC.z),std::hypot(g.end[2].x-TA.x,g.end[2].z-TA.z)));
+    printf("P(%.0f,%.0f) parallel err %.5f corner err %.5f\n",g.P.x,g.P.z,e,ce);
+    if(e>1e-3||ce>1e-4) ++bad;
+  }
   printf("bad=%d\n",bad); return bad;
 }

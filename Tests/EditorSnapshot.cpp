@@ -29,6 +29,17 @@ int main (int argc, char** argv)
     const juce::File out (argc > 1 ? argv[1] : ".");
     TriSystemProcessor proc;
     while (! proc.bank->isReady()) juce::Thread::sleep (10);
+    {   // run the system briefly so the ball and orbit show on the drop pad
+        proc.prepareToPlay (48000.0, 512);
+        auto* dx = proc.apvts.getParameter (ParamID::dropX);
+        auto* dz = proc.apvts.getParameter (ParamID::dropZ);
+        dx->setValueNotifyingHost (dx->convertTo0to1 (-35.0f));
+        dz->setValueNotifyingHost (dz->convertTo0to1 (40.0f));
+        proc.requestDrop();
+        juce::AudioBuffer<float> buf (2, 512);
+        juce::MidiBuffer midi;
+        for (int i = 0; i < 40; ++i) proc.processBlock (buf, midi);
+    }
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     save (*ed, out.getChildFile ("editor.png"));

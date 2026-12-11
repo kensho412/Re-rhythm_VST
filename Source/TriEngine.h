@@ -99,13 +99,18 @@ inline void barycentric (V2 p, float& b1, float& b2, float& b3)
     b1 /= s; b2 /= s; b3 /= s;
 }
 
-// Orbit for a ball position P: one cycle plays corner A, waits s1, plays B, waits s2, plays C, waits s3.
-// Each segment is drawn along the side leaving its corner (A->H on AB, B->I on BC, C->J on CA),
-// covering the fraction s_i / s of that side; w[i] = s_i / s is the share of the cycle it takes.
+// Orbit for a ball position P (TD construction): lines through P parallel to the triangle's sides cut
+// the sides at H (on AB, parallel to BC), I (on BC, parallel to CA) and J (on CA, parallel to AB).
+// The orbit runs H->B, I->C, J->A, so each segment ends at a corner; |HB| : |IC| : |JA| = b1 : b2 : b3.
+// The note of a corner is sent when the orbit reaches it, i.e. when the next segment starts:
+// seg0 (H->B) starts as A is reached, seg1 (I->C) as B is reached, seg2 (J->A) as C is reached.
+// Timing follows Jacoby's rhythm triangle: segment i takes the share w[i] = s_i / s of the cycle, so one
+// cycle plays A, waits s1, plays B, waits s2, plays C, waits s3. (The drawn lengths are proportional to b,
+// the durations to 0.15 + 0.55 b, so the orbit's speed differs slightly between segments.)
 struct OrbitGeom
 {
     bool valid = false;
-    V2 start[3], end[3];   // seg0 = A->H, seg1 = B->I, seg2 = C->J
+    V2 start[3], end[3];   // seg0 = H->B, seg1 = I->C, seg2 = J->A
     float len[3] {};       // drawn lengths (display only)
     float w[3] {};         // interval proportions s1/s, s2/s, s3/s (timing)
     float total = 0.0f;    // sum of w (= 1)
@@ -178,21 +183,25 @@ public:
         float b[3];
         barycentric (P, b[0], b[1], b[2]);
         const V2 corner[3] { TA, TB, TC };
+        auto mix = [] (V2 a, V2 c, float t) { return V2 { a.x * t + c.x * (1.0f - t), a.z * t + c.z * (1.0f - t) }; };
+        g.H = mix (TA, TB, b[0]);   // on AB, same b1 as P
+        g.I = mix (TB, TC, b[1]);   // on BC, same b2 as P
+        g.J = mix (TC, TA, b[2]);   // on CA, same b3 as P
+        const V2 cut[3] { g.H, g.I, g.J };
         for (int i = 0; i < 3; ++i)
         {
-            const V2 s0 = corner[i], s1 = corner[(i + 1) % 3];
             g.w[i] = INNER_MIN + INNER_SPAN * b[i];
-            g.start[i] = s0;
-            g.end[i] = { s0.x + (s1.x - s0.x) * g.w[i], s0.z + (s1.z - s0.z) * g.w[i] };
-            g.len[i] = std::hypot (g.end[i].x - s0.x, g.end[i].z - s0.z);
+            g.start[i] = cut[i];
+            g.end[i] = corner[(i + 1) % 3];
+            g.len[i] = std::hypot (g.end[i].x - g.start[i].x, g.end[i].z - g.start[i].z);
             g.total += g.w[i];
         }
-        g.H = g.end[0]; g.I = g.end[1]; g.J = g.end[2];
         g.valid = g.total > 1e-6f;
         return g;
     }
 
-    // Position along A->H, B->I, C->J for phase in [0,1); each segment takes the share w[i] of the cycle.
+    // Position along H->B, I->C, J->A for phase in [0,1); each segment takes the share w[i] of the cycle.
+    // The returned index is also the corner just reached (0 = A, 1 = B, 2 = C).
     static int segmentAt (const OrbitGeom& g, double phase, V2* out)
     {
         const float d = (float) phase * g.total;
