@@ -6,7 +6,7 @@ if(TRI_UNIVERSAL)
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 
-project(TriSystemVST VERSION 0.4.2 LANGUAGES C CXX)
+project(TriSystemVST VERSION 0.4.3 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 
 add_subdirectory(JUCE)
@@ -108,4 +108,13 @@ target_compile_definitions(TriEditorSnapshot PRIVATE
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
     JUCE_MODAL_LOOPS_PERMITTED=1)
 target_link_libraries(TriEditorSnapshot PRIVATE TriTerrainData juce::juce_audio_utils juce::juce_opengl
+    juce::juce_recommended_config_flags)
+
+# Records ball trajectory, position-specified interval shares and emitted note-ons (paper figure).
+juce_add_console_app(TriTrajectoryLog PRODUCT_NAME "TriTrajectoryLog")
+target_sources(TriTrajectoryLog PRIVATE Tests/TrajectoryLog.cpp ${TRI_SOURCES})
+target_compile_definitions(TriTrajectoryLog PRIVATE
+    JucePlugin_Name="TriSystem" JucePlugin_IsMidiEffect=0
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(TriTrajectoryLog PRIVATE TriTerrainData juce::juce_audio_utils juce::juce_opengl
     juce::juce_recommended_config_flags)

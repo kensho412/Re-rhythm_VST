@@ -1,6 +1,7 @@
 // Renders the editor off screen to PNG files (the OpenGL 3D view stays blank):
 //   <out>/editor.png        default state
 //   <out>/editor_clicked.png after simulated clicks on group rows and a country name
+//   <out>/editor_note60/61/62/64.png  all three corners on one key (C, C#, D, E)
 // usage: TriEditorSnapshot <out dir>
 #include "../Source/PluginEditor.h"
 
@@ -69,6 +70,18 @@ int main (int argc, char** argv)
     const bool ok = proc.readTerrainSelection() == want;
     std::printf ("%s\n", ok ? "clicks ok" : "clicks FAIL");
     save (*ed, out.getChildFile ("editor_clicked.png"));
+
+    // All three corners on one white key, then on one black key: badges 1, 2, 3 stacked bottom-up.
+    for (int note : { 60, 61, 62, 64 })
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            auto* prm = proc.apvts.getParameter (ParamID::note (i));
+            prm->setValueNotifyingHost (prm->convertTo0to1 ((float) note));
+        }
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+        save (*ed, out.getChildFile ("editor_note" + juce::String (note) + ".png"));
+    }
     ed.reset();
     return ok ? 0 : 1;
 }

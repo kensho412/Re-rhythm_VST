@@ -109,28 +109,59 @@ protected:
                         juce::Colour lineColour, juce::Colour textColour) override
     {
         MidiKeyboardComponent::drawWhiteNote (note, g, area, isDown, isOver, lineColour, textColour);
-        overlay (note, g, area);
+        tint (note, g, area);
     }
 
     void drawBlackNote (int note, juce::Graphics& g, juce::Rectangle<float> area, bool isDown, bool isOver,
                         juce::Colour fill) override
     {
         MidiKeyboardComponent::drawBlackNote (note, g, area, isDown, isOver, fill);
-        overlay (note, g, area);
+        tint (note, g, area);
+    }
+
+public:
+    // Badges are drawn after all keys so black keys never cover the badges of a white key.
+    void paint (juce::Graphics& g) override
+    {
+        MidiKeyboardComponent::paint (g);
+        for (int i = 0; i < 3; ++i)
+        {
+            bool first = true;   // draw each key once, even if several corners share it
+            for (int j = 0; j < i; ++j) first &= notes[(size_t) j] != notes[(size_t) i];
+            if (first && notes[(size_t) i] >= getRangeStart() && notes[(size_t) i] <= getRangeEnd())
+                badges (notes[(size_t) i], g, getRectangleForKey (notes[(size_t) i]));
+        }
     }
 
 private:
-    void overlay (int note, juce::Graphics& g, juce::Rectangle<float> area)
+    // Key colour: the highest-numbered corner on it, flashing with any of them.
+    void tint (int note, juce::Graphics& g, juce::Rectangle<float> area)
     {
+        int last = -1; float fl = 0.0f;
+        for (int i = 0; i < 3; ++i)
+            if (notes[(size_t) i] == note) { last = i; fl = juce::jmax (fl, flash[(size_t) i]); }
+        if (last < 0) return;
+        const auto c = TriColours::seg[last].withMultipliedAlpha (enabled[(size_t) last] ? 1.0f : 0.35f);
+        g.setColour (c.withAlpha (0.35f + 0.65f * fl));
+        g.fillRect (area.reduced (1.0f));
+    }
+
+    // Corner badges on a key: 1 at the bottom, 2 above it, 3 above that (only the corners using this
+    // note, in corner order), so several corners on the same key never cover each other.
+    void badges (int note, juce::Graphics& g, juce::Rectangle<float> area)
+    {
+        const float size = juce::jmin (area.getWidth(), (area.getHeight() - 2.0f) / 3.0f);
         int stack = 0;
         for (int i = 0; i < 3; ++i)
         {
             if (notes[(size_t) i] != note) continue;
             const auto c = TriColours::seg[i].withMultipliedAlpha (enabled[(size_t) i] ? 1.0f : 0.35f);
-            g.setColour (c.withAlpha (0.35f + 0.65f * flash[(size_t) i]));
-            g.fillRect (area.reduced (1.0f));
+            const juce::Rectangle<float> cell (area.getCentreX() - size * 0.5f,
+                                               area.getBottom() - 1.0f - size * (float) (stack + 1), size, size);
+            const auto r = cell.reduced (juce::jmax (1.0f, size * 0.08f));
+            g.setColour (juce::Colours::black.withAlpha (0.6f));
+            g.fillEllipse (r.expanded (1.0f));
             g.setColour (c);
-            auto r = area.removeFromBottom (area.getWidth()).reduced (2.0f).translated (0.0f, -stack * area.getWidth());
             g.fillEllipse (r);
             g.setColour (juce::Colours::black);
             g.setFont (juce::FontOptions (r.getHeight() * 0.7f, juce::Font::bold));
