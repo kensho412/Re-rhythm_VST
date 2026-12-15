@@ -43,8 +43,9 @@ private:
     Fbo scene, bloomA, bloomB;
 
     // terrain blend state (GL thread only)
-    std::vector<float> curHi, targetHi;
+    std::vector<float> curHi, targetHi, meanHi, ceilHi;
     uint64_t lastKey = ~(uint64_t) 0;
+    float lastFocus = 0.0f, hLo = 0.0f, hHi = 1.0f;
     bool terrainInit = false, terrainDirty = true;
 
     std::vector<float> tubeVerts;

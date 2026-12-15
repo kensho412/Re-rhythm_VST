@@ -53,11 +53,18 @@ Mat4 translateScale (float x, float y, float z, float s)
     return r;
 }
 
+// Points displaced and shaded like TD base2 (grey = h^2), with contour lines drawn over it
+// (v0.5.0). Heights are normalised to the current map's range so the number of levels stays
+// the same whatever groups are mixed. Line width is measured in grid cells (distance to the
+// level / local gradient), so lines stay thin on steep slopes too. Lines are lighter than
+// the ground on dark ground and darker on light ground, so they read everywhere.
 const char* kPointVS = R"(#version 150
 in vec2 aXZ;
 uniform sampler2D sTerrain;
 uniform mat4 uMVP;
 uniform float uPointSize;
+uniform vec2 uRange;   // (min, 1 / (max - min)) of the current map
+uniform float uTexel;  // 1 / texture size
 out vec4 iColor;
 void main()
 {
@@ -66,7 +73,21 @@ void main()
     vec3 p = vec3(aXZ.x, h * 20.0, aXZ.y);
     gl_Position  = uMVP * vec4(p, 1.0);
     gl_PointSize = uPointSize;
-    iColor       = vec4(vec3(pow(h, 2.0)), 1.0);
+
+    float t = clamp((h - uRange.x) * uRange.y, 0.0, 1.0);
+    float gx = texture(sTerrain, uvCoord + vec2(uTexel, 0.0)).r - texture(sTerrain, uvCoord - vec2(uTexel, 0.0)).r;
+    float gy = texture(sTerrain, uvCoord + vec2(0.0, uTexel)).r - texture(sTerrain, uvCoord - vec2(0.0, uTexel)).r;
+    float grad = 0.5 * length(vec2(gx, gy)) * uRange.y;      // t per grid cell
+
+    const float LEVELS = 12.0;
+    float f = t * LEVELS;
+    float cells = abs(fract(f + 0.5) - 0.5) / max(grad * LEVELS, 1e-4);
+    bool major = mod(floor(f + 0.5), 4.0) < 0.5;
+    float line = (1.0 - smoothstep(major ? 0.6 : 0.35, major ? 1.4 : 0.9, cells)) * (major ? 0.9 : 0.55);
+
+    float g = pow(clamp(h, 0.0, 1.0), 2.0);                   // TD shading
+    float ink = g > 0.55 ? g - 0.45 : g + 0.45;
+    iColor = vec4(vec3(mix(g, ink, line)), 1.0);
 })";
 
 // Same fragment code as the TD glsl1_pixel DAT.
@@ -196,7 +217,7 @@ void TerrainView::Fbo::release()
 TerrainView::TerrainView (TriSystemProcessor& p) : proc (p)
 {
     curHi.assign ((size_t) TerrainBank::hiRes * TerrainBank::hiRes, 0.0f);
-    targetHi = curHi;
+    targetHi = meanHi = ceilHi = curHi;
 
     context.setOpenGLVersionRequired (juce::OpenGLContext::openGL3_2);
     context.setRenderer (this);
@@ -310,10 +331,14 @@ void TerrainView::updateTerrain (float dt)
     if (! bank.isReady()) return;
 
     const auto key = proc.readTerrainSelection();
+    const float focus = proc.readMixFocus();
     if (key != lastKey)
+        bank.statsHi (key, meanHi.data(), ceilHi.data());   // average + per-pixel max of the selected groups
+    if (key != lastKey || focus != lastFocus)
     {
-        bank.blendHi (key, targetHi.data());   // equal-weight average of the selected groups
+        TerrainBank::shape (meanHi.data(), ceilHi.data(), focus, targetHi.data(), targetHi.size());
         lastKey = key;
+        lastFocus = focus;
         terrainDirty = true;
     }
 
@@ -339,6 +364,9 @@ void TerrainView::updateTerrain (float dt)
     {
         return;
     }
+
+    hLo = curHi[0]; hHi = curHi[0];
+    for (const float v : curHi) { hLo = std::min (hLo, v); hHi = std::max (hHi, v); }
 
     glBindTexture (GL_TEXTURE_2D, terrainTex);
     glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, TerrainBank::hiRes, TerrainBank::hiRes, GL_RED, GL_FLOAT, curHi.data());
@@ -435,6 +463,8 @@ void TerrainView::renderOpenGL()
     pointShader->setUniform ("sTerrain", 0);
     pointShader->setUniformMat4 ("uMVP", vp.m, 1, false);
     pointShader->setUniform ("uPointSize", juce::jmax (2.0f, 3.0f * (float) H / 1080.0f));
+    pointShader->setUniform ("uRange", hLo, 1.0f / juce::jmax (1e-6f, hHi - hLo));
+    pointShader->setUniform ("uTexel", 1.0f / (float) TerrainBank::hiRes);
     {
         const auto loc = (GLuint) glGetAttribLocation (pointShader->getProgramID(), "aXZ");
         glBindBuffer (GL_ARRAY_BUFFER, gridVbo);

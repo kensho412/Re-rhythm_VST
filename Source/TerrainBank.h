@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <thread>
 #include <vector>
 
@@ -82,8 +83,82 @@ public:
     int blendHi (Selection s, float* dst) const noexcept { return blend (s, dst, hiMaps, (size_t) hiRes * hiRes); }
     int blendLo (Selection s, float* dst) const noexcept { return blend (s, dst, loMaps, (size_t) loRes * loRes); }
 
+    // Common <-> unique shaping of a mix (v0.5.0).
+    // Dark (low) = a pit the ball settles in = a rhythm the group prefers. Pit depth below a
+    // ceiling is what a group "has", so
+    //   ceil = per-pixel maximum over the selected groups: a pit survives in ceil only where
+    //          EVERY group has it (the rhythms all groups share),
+    //   mean - ceil: zero where the groups agree, deep where only some groups have a pit
+    //          (what sets a region apart).
+    // focus in [-1, 1]: 0 = plain mean, -1 = ceil ("common"), +1 = mean with the mean - ceil
+    // pits deepened ("unique", v0.5.0 second take: a pure mean - ceil was flat wherever the
+    // groups agree). COMMON is rescaled to the mean's [min, max], UNIQUE to the mean's average and
+    // standard deviation, so the physics keeps about the same relief. With fewer than 2 groups (or identical groups) an end that has no
+    // relief falls back to the mean, so focus does nothing.
+    // Returns the number of maps mixed. Valid only when isReady().
+    int statsHi (Selection s, float* mean, float* ceil) const noexcept { return stats (s, mean, ceil, hiMaps, (size_t) hiRes * hiRes); }
+    int statsLo (Selection s, float* mean, float* ceil) const noexcept { return stats (s, mean, ceil, loMaps, (size_t) loRes * loRes); }
+
+    static constexpr float uniqueBoost = 2.0f;   // how hard UNIQUE deepens the non-shared pits
+
+    static void shape (const float* mean, const float* ceil, float focus, float* dst, size_t n) noexcept
+    {
+        focus = focus < -1.0f ? -1.0f : (focus > 1.0f ? 1.0f : focus);
+        float lo = mean[0], hi = mean[0];
+        double sum = 0.0, sum2 = 0.0;
+        for (size_t k = 0; k < n; ++k)
+        {
+            lo = std::min (lo, mean[k]); hi = std::max (hi, mean[k]);
+            sum += mean[k]; sum2 += (double) mean[k] * mean[k];
+        }
+        if (std::abs (focus) < 1e-6f || hi - lo < 1e-9f) { std::copy (mean, mean + n, dst); return; }
+        const double mAvg = sum / (double) n;
+        const double mSd  = std::sqrt (std::max (0.0, sum2 / (double) n - mAvg * mAvg));
+
+        const bool common = focus < 0.0f;
+        const float a = std::abs (focus);
+        // COMMON end: ceil, stretched to the mean's [min, max].
+        // UNIQUE end: the mean with its non-shared pits deepened (mean + boost * (mean - ceil)),
+        // so the mean's hills and valleys stay; brought back to the mean's average and spread
+        // (standard deviation), so a few very deep pits cannot squash the rest flat.
+        auto endAt = [&] (size_t k) { return common ? ceil[k] : mean[k] + uniqueBoost * (mean[k] - ceil[k]); };
+
+        float elo = endAt (0), ehi = endAt (0);
+        double esum = 0.0, esum2 = 0.0;
+        for (size_t k = 0; k < n; ++k)
+        {
+            const float e = endAt (k);
+            elo = std::min (elo, e); ehi = std::max (ehi, e);
+            esum += e; esum2 += (double) e * e;
+        }
+        if (ehi - elo < 1e-6f * (hi - lo) + 1e-9f) { std::copy (mean, mean + n, dst); return; }
+        const double eAvg = esum / (double) n;
+        const double eSd  = std::sqrt (std::max (0.0, esum2 / (double) n - eAvg * eAvg));
+
+        for (size_t k = 0; k < n; ++k)
+        {
+            const float e = common ? lo + (endAt (k) - elo) * (hi - lo) / (ehi - elo)
+                                   : (float) (mAvg + ((double) endAt (k) - eAvg) * (mSd / std::max (eSd, 1e-12)));
+            dst[k] = mean[k] + (e - mean[k]) * a;
+        }
+    }
+
 private:
     void loadAll();
+
+    static int stats (Selection s, float* mean, float* ceil, const std::array<std::vector<float>, numMaps>& src, size_t n) noexcept
+    {
+        const int cnt = blend (s, mean, src, n);
+        if (cnt == 0) { std::fill (ceil, ceil + n, 0.0f); return 0; }
+        std::fill (ceil, ceil + n, -1e30f);
+        for (int m = 0; m < numMaps; ++m)
+        {
+            if ((s >> m & 1) == 0) continue;
+            const float* p = src[(size_t) m].data();
+            for (size_t k = 0; k < n; ++k) ceil[k] = std::max (ceil[k], p[k]);
+        }
+        return cnt;
+    }
 
     static int blend (Selection s, float* dst, const std::array<std::vector<float>, numMaps>& src, size_t n) noexcept
     {

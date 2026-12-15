@@ -511,6 +511,23 @@ TriSystemEditor::TriSystemEditor (TriSystemProcessor& p)
         slotOnAtts.push_back (std::make_unique<ButtonAtt> (proc.apvts, ParamID::noteOn (i), on));
     }
 
+    focusSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    focusSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    focusSlider.setColour (juce::Slider::thumbColourId, TriColours::ball);
+    // bipolar: no fill from the left end; a centre tick is drawn in paint()
+    focusSlider.setColour (juce::Slider::trackColourId, TriColours::line.withAlpha (0.25f));
+    focusSlider.setColour (juce::Slider::backgroundColourId, TriColours::line.withAlpha (0.25f));
+    focusSlider.setTooltip ("Mix shaping. Left: keep only the rhythms every selected group shares. "
+                            "Right: keep only what sets the groups apart. Centre: plain average. "
+                            "Needs 2+ groups. Double-click to centre.");
+    addAndMakeVisible (focusSlider);
+    focusAtt = std::make_unique<SliderAtt> (proc.apvts, ParamID::mixFocus, focusSlider);
+    focusSlider.setDoubleClickReturnValue (true, 0.0);
+    styleLabel (commonLabel, "COMMON"); addAndMakeVisible (commonLabel);
+    styleLabel (uniqueLabel, "UNIQUE"); addAndMakeVisible (uniqueLabel);
+    commonLabel.setJustificationType (juce::Justification::centredRight);
+    uniqueLabel.setJustificationType (juce::Justification::centredLeft);
+
     styleSlider (velSlider); addAndMakeVisible (velSlider);
     styleSlider (lenSlider); addAndMakeVisible (lenSlider);
     styleSlider (chSlider);  addAndMakeVisible (chSlider);
@@ -600,6 +617,11 @@ void TriSystemEditor::timerCallback()
             if (flashDirty[i])
                 keyboard.repaint (keyboard.getRectangleForKey (keyboard.notes[i]).getSmallestIntegerContainer());
 
+    const bool mixing = TerrainBank::count (proc.readTerrainSelection()) >= 2;   // focus needs 2+ groups
+    focusSlider.setAlpha (mixing ? 1.0f : 0.4f);
+    commonLabel.setAlpha (mixing ? 1.0f : 0.4f);
+    uniqueLabel.setAlpha (mixing ? 1.0f : 0.4f);
+
     const bool sync = proc.apvts.getRawParameterValue (ParamID::syncMode)->load() < 0.5f;
     divKnob.setEnabled (sync);   beatsLabel.setEnabled (sync);
     secondsKnob.setEnabled (! sync); secondsLabel.setEnabled (! sync);
@@ -638,6 +660,11 @@ void TriSystemEditor::paint (juce::Graphics& g)
     g.drawText ("NM non-musicians   WM musicians (Western)   LM musicians (local)   DA dancers   ST students   OL online",
                 juce::Rectangle<int> (terrainMap.getX() + 70, top, terrainMap.getWidth() - 70, 18), juce::Justification::centredLeft, true);
     header ({ terrainMap.getX(), modeBox.getY() - 22, 200, 18 }, "ORBIT");
+
+    // centre (plain average) mark of the common/unique fader
+    const auto fb = focusSlider.getBounds().toFloat();
+    g.setColour (TriColours::dim);
+    g.fillRect (juce::Rectangle<float> (fb.getCentreX() - 0.75f, fb.getCentreY() - 8.0f, 1.5f, 16.0f));
     header ({ slotButtons[0].getX(), top, 300, 18 }, "MIDI OUT  -  select a corner, then click a key");
 }
 
@@ -675,7 +702,12 @@ void TriSystemEditor::resized()
     {
         auto orbit = tc.removeFromBottom (100);
         tc.removeFromBottom (24);   // ORBIT header
+        auto focusRow = tc.removeFromBottom (26);
+        tc.removeFromBottom (4);
         terrainMap.setBounds (tc);
+        commonLabel.setBounds (focusRow.removeFromLeft (64));
+        uniqueLabel.setBounds (focusRow.removeFromRight (64));
+        focusSlider.setBounds (focusRow.reduced (6, 0));
         auto left = orbit.removeFromLeft (170);
         modeBox.setBounds (left.removeFromTop (26).removeFromLeft (160));
         auto k1 = orbit.removeFromLeft (100);

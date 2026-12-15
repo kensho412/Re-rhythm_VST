@@ -4,6 +4,8 @@
 //   <out>/editor_note60/61/62/64.png  all three corners on one key (C, C#, D, E)
 // usage: TriEditorSnapshot <out dir>
 #include "../Source/PluginEditor.h"
+#include <algorithm>
+#include <vector>
 
 namespace
 {
@@ -83,5 +85,28 @@ int main (int argc, char** argv)
         save (*ed, out.getChildFile ("editor_note" + juce::String (note) + ".png"));
     }
     ed.reset();
+
+    // Common / mean / unique display maps of Japan WM + Botswana Etsha-LM (v0.5.0).
+    {
+        const size_t n = (size_t) TerrainBank::hiRes * TerrainBank::hiRes;
+        std::vector<float> mean (n), ce (n), dst (n);
+        const TerrainBank::Selection sel = (1ull << 15) | (1ull << 5);
+        proc.bank->statsHi (sel, mean.data(), ce.data());
+        for (float f : { -1.0f, 0.0f, 1.0f })
+        {
+            TerrainBank::shape (mean.data(), ce.data(), f, dst.data(), n);
+            const auto [lo, hi] = std::minmax_element (dst.begin(), dst.end());
+            juce::Image img (juce::Image::RGB, TerrainBank::hiRes, TerrainBank::hiRes, false);
+            for (int y = 0; y < TerrainBank::hiRes; ++y)
+                for (int x = 0; x < TerrainBank::hiRes; ++x)
+                {
+                    const float t = (dst[(size_t) (TerrainBank::hiRes - 1 - y) * TerrainBank::hiRes + x] - *lo) / (*hi - *lo);
+                    img.setPixelAt (x, y, juce::Colour::greyLevel (t));
+                }
+            juce::FileOutputStream os (out.getChildFile (juce::String ("terrain_focus") + (f < 0 ? "_common" : f > 0 ? "_unique" : "_mean") + ".png"));
+            os.setPosition (0); os.truncate();
+            juce::PNGImageFormat().writeImageToStream (img, os);
+        }
+    }
     return ok ? 0 : 1;
 }

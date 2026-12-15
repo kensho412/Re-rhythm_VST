@@ -199,6 +199,9 @@ private:
     juce::Label dropLabel;
 
     TerrainMap terrainMap;
+    juce::Slider focusSlider;                 // v0.5.0: common <-> unique
+    juce::Label commonLabel, uniqueLabel;
+    std::unique_ptr<SliderAtt> focusAtt;
     juce::TooltipWindow tooltips { this, 500 };
     juce::Label creditLabel;
 

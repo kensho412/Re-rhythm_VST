@@ -1,4 +1,4 @@
-// Terrain selection / mixing test (v0.4.0):
+// Terrain selection / mixing test (v0.4.0, common/unique focus v0.5.0):
 //  1. every group prior has its own on/off parameter; groups of the same country can be on together,
 //  2. the physics map converges to the equal-weight average of the selected groups,
 //  3. v0.1-v0.3 saved states (countryN + variantN) load as the matching single groups,
@@ -6,6 +6,8 @@
 #include "../Source/PluginProcessor.h"
 #include <cstdio>
 #include <cmath>
+#include <algorithm>
+#include <vector>
 
 namespace
 {
@@ -48,6 +50,47 @@ float mixError (TriSystemProcessor& p, std::initializer_list<int> maps)
         err = std::max (err, std::abs (got[k] - want));
     }
     return err;
+}
+
+// Independent re-implementation of the common/unique shaping on the physics maps.
+std::vector<float> expectedFocus (TriSystemProcessor& p, std::initializer_list<int> maps, float focus)
+{
+    const size_t n = (size_t) tri::MAP * tri::MAP;
+    std::vector<float> mean (n, 0.0f), fl (n, -1e9f), out (n);
+    for (int m : maps)
+        for (size_t k = 0; k < n; ++k) { mean[k] += p.bank->lo (m)[k] / (float) maps.size(); fl[k] = std::max (fl[k], p.bank->lo (m)[k]); }
+    std::vector<float> end (n);
+    for (size_t k = 0; k < n; ++k) end[k] = focus < 0 ? fl[k] : mean[k] + 2.0f * (mean[k] - fl[k]);
+    const auto [mlo, mhi] = std::minmax_element (mean.begin(), mean.end());
+    const auto [elo, ehi] = std::minmax_element (end.begin(), end.end());
+    auto avgSd = [] (const std::vector<float>& v) {
+        double s = 0, s2 = 0; for (float x : v) { s += x; s2 += (double) x * x; }
+        const double a = s / (double) v.size(); return std::pair<double, double> { a, std::sqrt (s2 / (double) v.size() - a * a) };
+    };
+    const auto [ma, ms] = avgSd (mean);
+    const auto [ea, es] = avgSd (end);
+    for (size_t k = 0; k < n; ++k)
+    {
+        const float e = focus < 0 ? *mlo + (end[k] - *elo) / (*ehi - *elo) * (*mhi - *mlo)
+                                  : (float) (ma + (end[k] - ea) * ms / es);
+        out[k] = mean[k] + (e - mean[k]) * std::abs (focus);
+    }
+    return out;
+}
+
+float mapError (TriSystemProcessor& p, const std::vector<float>& want)
+{
+    std::array<float, tri::MAP * tri::MAP> got;
+    p.copyPhysicsMap (got);
+    float err = 0.0f;
+    for (size_t k = 0; k < got.size(); ++k) err = std::max (err, std::abs (got[k] - want[k]));
+    return err;
+}
+
+void setFocus (TriSystemProcessor& p, float f)
+{
+    auto* prm = p.apvts.getParameter (ParamID::mixFocus);
+    prm->setValueNotifyingHost (prm->convertTo0to1 (f));
 }
 
 std::unique_ptr<juce::XmlElement> stateOf (TriSystemProcessor& p)
@@ -95,6 +138,51 @@ int main()
     const float late = mixError (proc, { jpWM, jpLM, jpST, usNYCNM });
     std::printf ("      mix error after 0.55 s %.4f, after 8.55 s %.6f\n", early, late);
     check (early > 1e-3f && late < 1e-4f, "map glides to the equal-weight average of 4 groups");
+
+    // Common/unique focus (v0.5.0).
+    check (proc.apvts.getParameter (ParamID::mixFocus) != nullptr
+           && std::abs (proc.readMixFocus()) < 1e-6f, "mixFocus parameter, default 0 (plain average)");
+    for (float f : { -1.0f, -0.5f, 0.6f, 1.0f })
+    {
+        setFocus (proc, f);
+        run (proc, 8.0);
+        const float err = mapError (proc, expectedFocus (proc, { jpWM, jpLM, jpST, usNYCNM }, f));
+        std::printf ("      focus %+.1f: error %.6f\n", f, err);
+        check (err < 1e-4f, "focus shapes the 4-group mix (COMMON = max, UNIQUE = mean + 2(mean - max))");
+    }
+    {
+        // focus -1 and +1 are different terrains
+        setFocus (proc, -1.0f); run (proc, 8.0);
+        std::array<float, tri::MAP * tri::MAP> got; proc.copyPhysicsMap (got);
+        const auto common = expectedFocus (proc, { jpWM, jpLM, jpST, usNYCNM }, -1.0f);
+        const auto unique = expectedFocus (proc, { jpWM, jpLM, jpST, usNYCNM }, 1.0f);
+        float dc = 0, du = 0;
+        for (size_t k = 0; k < got.size(); ++k) { dc += std::abs (got[k] - common[k]); du += std::abs (got[k] - unique[k]); }
+        check (dc < du * 0.01f, "focus -1 and +1 give different terrains");
+        // UNIQUE keeps relief: its spread (std) equals the mean's, not flattened
+        const auto plain = expectedFocus (proc, { jpWM, jpLM, jpST, usNYCNM }, 0.0f);
+        auto sd = [] (const std::vector<float>& v) { double s = 0, s2 = 0; for (float x : v) { s += x; s2 += (double) x * x; }
+                                                     const double a = s / (double) v.size(); return std::sqrt (s2 / (double) v.size() - a * a); };
+        std::printf ("      spread: mean %.4f unique %.4f\n", sd (plain), sd (unique));
+        check (std::abs (sd (unique) - sd (plain)) < 1e-3 * sd (plain) + 1e-6, "UNIQUE keeps the mean's relief (same spread)");
+    }
+    setGroups (proc, { jpLM });
+    setFocus (proc, 1.0f);
+    run (proc, 8.0);
+    check (mixError (proc, { jpLM }) < 1e-4f, "one group: focus has no effect");
+    {
+        setGroups (proc, { jpLM, usNYCNM });
+        setFocus (proc, -0.7f);
+        const auto st = stateOf (proc);
+        setFocus (proc, 0.3f);
+        load (proc, *st);
+        check (std::abs (proc.readMixFocus() + 0.7f) < 1e-3f, "focus round trips through the state");
+        st->removeChildElement (st->getChildByAttribute ("id", ParamID::mixFocus), true);
+        setFocus (proc, 0.9f);
+        load (proc, *st);
+        check (std::abs (proc.readMixFocus()) < 1e-6f, "pre-0.5 state (no focus) loads as plain average");
+    }
+    setFocus (proc, 0.0f);
 
     // All off -> system stops (no MIDI, inactive).
     setGroups (proc, {});

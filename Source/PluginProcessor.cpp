@@ -23,6 +23,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout TriSystemProcessor::createLa
                                                           m == TerrainBank::defaultMap()));
     }
 
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamID::mixFocus, 1 }, "Terrain Common/Unique",
+                                                       NormalisableRange<float> (-1.0f, 1.0f, 0.001f), 0.0f));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamID::dropX, 1 }, "Drop X",
                                                        NormalisableRange<float> (-100.0f, 100.0f), 0.0f));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamID::dropZ, 1 }, "Drop Z",
@@ -80,6 +82,7 @@ TriSystemProcessor::TriSystemProcessor()
     velocityParam = apvts.getRawParameterValue (ParamID::velocity);
     noteLenParam  = apvts.getRawParameterValue (ParamID::noteLen);
     channelParam  = apvts.getRawParameterValue (ParamID::channel);
+    mixFocusParam = apvts.getRawParameterValue (ParamID::mixFocus);
 }
 
 bool TriSystemProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -118,10 +121,14 @@ void TriSystemProcessor::stepTerrain (float dt)
         return;
 
     const auto key = readTerrainSelection();
+    const float focus = readMixFocus();
     if (key != lastKey)
+        bank->statsLo (key, meanMap.data(), ceilMap.data());   // average + per-pixel max of the selected groups
+    if (key != lastKey || focus != lastFocus)
     {
-        bank->blendLo (key, targetMap.data());   // equal-weight average of the selected groups
+        TerrainBank::shape (meanMap.data(), ceilMap.data(), focus, targetMap.data(), targetMap.size());
         lastKey = key;
+        lastFocus = focus;
     }
 
     if (! terrainInitialised)
@@ -351,6 +358,13 @@ void TriSystemProcessor::setStateInformation (const void* data, int sizeInBytes)
                 e->setAttribute ("id", ParamID::group (m));
                 e->setAttribute ("value", 0.0);
             }
+        // Pre-0.5 states have no common/unique focus: load them as the plain average.
+        if (xml->getChildByAttribute ("id", ParamID::mixFocus) == nullptr)
+        {
+            auto* e = xml->createNewChildElement ("PARAM");
+            e->setAttribute ("id", ParamID::mixFocus);
+            e->setAttribute ("value", 0.0);
+        }
         apvts.replaceState (juce::ValueTree::fromXml (*xml));
     }
 }

@@ -28,6 +28,7 @@ static const juce::String seconds  = "seconds";
 static const juce::String velocity = "velocity";
 static const juce::String noteLen  = "noteLen";
 static const juce::String channel  = "channel";
+static const juce::String mixFocus = "mixFocus";   // v0.5.0: -1 common .. 0 mean .. +1 unique
 }
 
 // Tempo-sync length of one orbit lap, in Ableton-style notation (T = triplet, D = dotted; beats = quarter notes, 4/4).
@@ -98,6 +99,8 @@ public:
     void requestDrop() noexcept { dropRequest.store (true); }
     void copyPhysicsMap (std::array<float, tri::MAP * tri::MAP>& dst) const;
 
+    float readMixFocus() const noexcept { return mixFocusParam->load(); }
+
     // Bit m set <=> group prior m is on. Any number of groups, also several of one country,
     // are mixed with equal weight.
     TerrainBank::Selection readTerrainSelection() const noexcept;
@@ -119,7 +122,8 @@ private:
     void flushNoteOffs (juce::MidiBuffer& midi, int sampleOffset);
 
     tri::TriEngine engine;
-    std::array<float, tri::MAP * tri::MAP> curMap {}, targetMap {};
+    std::array<float, tri::MAP * tri::MAP> curMap {}, targetMap {}, meanMap {}, ceilMap {};
+    float lastFocus = 0.0f;
     std::array<float, tri::MAP * tri::MAP> guiMap {};
     mutable juce::SpinLock guiMapLock;
     TerrainBank::Selection lastKey = ~(TerrainBank::Selection) 0;
@@ -137,6 +141,7 @@ private:
     std::atomic<float>* velocityParam = nullptr;
     std::atomic<float>* noteLenParam = nullptr;
     std::atomic<float>* channelParam = nullptr;
+    std::atomic<float>* mixFocusParam = nullptr;
 
     std::atomic<bool> dropRequest { false };
     bool lastDropParam = false;
